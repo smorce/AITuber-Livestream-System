@@ -86,6 +86,27 @@ def test_gesture_anchors_use_joined_offsets_and_first_voice():
     assert abs(anchors[1]['anchor'] - 2.3) <= 0.011
 
 
+def test_avatar_gestures_lists_manifest_tags(tmp_path, monkeypatch):
+    import json
+    import server
+    (tmp_path / 'manifest.json').write_text(json.dumps({
+        'poses': {'neutral': {}, 'deny': {}, 'cheek_smile': {}},
+        'tags': {'deny': ['deny'], 'wave': ['wave'], 'smile': ['cheek_smile']}}), encoding='utf-8')
+    monkeypatch.setattr(server, 'ROOT', tmp_path)
+    monkeypatch.setattr(server, 'avatar_config', lambda: {'manifest': 'manifest.json'})
+    assert server.avatar_gestures() == ['deny', 'wave', 'smile']
+
+
+def test_every_built_gesture_has_a_hint():
+    import server
+    # tools/build_avatar_frame.py の TAGS
+    built = ['deny', 'palm_up', 'emphasis', 'wave', 'hand_chest', 'shrug', 'think', 'fist', 'thanks', 'smile',
+             'shy', 'cross_arms', 'surprised', 'troubled']
+    assert set(built) <= set(server.GESTURE_HINTS)
+    text = server.gesture_instruction(['deny', 'wave', 'smile'])
+    assert '[wave]=' in text and '[smile]=' in text
+
+
 def test_instruction_is_appended_to_existing_system_prompt():
     from server import with_instruction, gesture_instruction
     text = gesture_instruction(['deny'])

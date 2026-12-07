@@ -42,7 +42,7 @@ manifest = "avatar/rose/manifest.json"
 # [deny]・[palm_up]・[emphasis] を文の直前に書くと、その身ぶりを付ける（1つの文章で最大2個）。
 [[avatar.presets]]
 label = "あいさつ"
-text = "こんばんは、ロゼよ。今日もゆっくりしていってね。"
+text = "[wave]こんばんは、ロゼよ。[smile]今日もゆっくりしていってね。"
 
 [[avatar.presets]]
 label = "否定"
@@ -59,3 +59,23 @@ text = "いい？[emphasis]大事なのは、毎日少しずつ続けること�
 [[avatar.presets]]
 label = "身ぶり2つ"
 text = "[deny]そんなことないわ。[palm_up]ほら、ちゃんと見てみなさいよ。わたしの言ったとおりでしょ？"
+
+[[avatar.presets]]
+label = "考える"
+text = "[think]うーん、そうね……。[shrug]正直、わたしにもよくわからないわ。"
+
+[[avatar.presets]]
+label = "意気込み"
+text = "[hand_chest]わたしに任せなさい。[fist]絶対にうまくいくんだから。"
+
+[[avatar.presets]]
+label = "お礼"
+text = "[thanks]来てくれてありがとう。[smile]べ、別にうれしくなんてないけど。"
+
+[[avatar.presets]]
+label = "ツンデレ"
+text = "[cross_arms]ふん、別にあなたを待ってたわけじゃないわ。[shy]……でも、来てくれたのはうれしいけど。"
+
+[[avatar.presets]]
+label = "驚き"
+text = "[surprised]えっ、もうこんな時間なの？[troubled]どうしよう、まだ何も準備してないわ。"

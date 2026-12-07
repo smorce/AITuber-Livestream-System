@@ -58,24 +58,30 @@ test('静止画アバター：身ぶりが音声より先に出て、口が音�
    const before=playing.filter(s=>s.position<0);
    assert.ok(before.length>0,'音声前の描画がない');
    assert.ok(before.filter(s=>s.position<-.205).every(s=>s.pose==='neutral'));
-   assert.ok(before.filter(s=>s.position>=-.195).every(s=>s.pose==='deny'));
-   assert.ok(before.some(s=>s.pose==='deny'),'冒頭の身ぶりが先行していない');
+   assert.ok(before.filter(s=>s.position>=-.195).every(s=>s.pose.startsWith('deny')));
+   assert.ok(before.some(s=>s.pose==='deny_in'),'冒頭の身ぶりが動き始めのコマから先行していない');
    assert.ok(before.every(s=>s.mouth==='closed'));
    const at=(from,to)=>{const xs=playing.filter(s=>s.position>=from&&s.position<to);assert.ok(xs.length>=5,`${from}〜${to}秒の描画記録が少ない`);return xs;};
-   assert.ok(at(.05,.45).every(s=>s.mouth==='open'));
+   // 声のある間は母音の口、無音は閉じた口
+   const vowel=s=>['a','i','u','e','o'].includes(s.mouth);
+   assert.ok(at(.05,.45).every(vowel));
    assert.ok(at(.55,.95).every(s=>s.mouth==='closed'));
-   assert.ok(at(1.05,1.45).every(s=>s.mouth==='half'));
-   assert.ok(at(1.55,1.95).every(s=>s.mouth==='open'));
-   // 文中の身ぶりは anchor 1.0 の0.2秒前（0.8秒）から600ms
-   assert.ok(at(.45,.75).every(s=>s.pose==='neutral'));
-   assert.ok(at(.85,1.35).every(s=>s.pose==='palm_up'));
-   assert.ok(at(1.45,2).every(s=>s.pose==='neutral'));
+   assert.ok(at(1.05,1.45).every(vowel));
+   assert.ok(at(1.55,1.95).every(vowel));
+   // 姿勢は次の切り替えまで続く：否定は最初のまとまりの間、文中の説明は anchor 1.0 の0.2秒前（0.8秒）から話し終わり近くまで
+   assert.ok(at(.05,.75).every(s=>s.pose==='deny'));
+   assert.ok(at(.8,.9).some(s=>s.pose==='palm_up_in'),'説明の動き始めのコマがない');
+   assert.ok(at(.95,1.75).every(s=>s.pose==='palm_up'));
    // 待機動画との切り替えは重ねながら移る：入るときは薄い状態から、戻るときは音声の後で薄くなっていく
    const fading=s=>s.opacity>0&&s.opacity<1;
    assert.ok(log.some(s=>s.phase==='playing'&&fading(s)),'入るときのクロスフェードがない');
    assert.ok(log[0].opacity<.5,'最初から濃く表示されている');
    assert.ok(log.some(s=>s.phase!=='playing'&&fading(s)),'戻るときのクロスフェードがない');
    assert.ok(playing.filter(s=>s.position>.3).every(s=>s.opacity===1));
+   // 姿勢の切り替えは重ねながら移り、話し終わりは正面へ戻る
+   assert.ok(playing.some(s=>s.mix>0&&s.mix<1),'姿勢が重ねずに切り替わった');
+   assert.ok(at(1.96,2).every(s=>s.pose==='neutral'));
+   assert.ok(log.filter(s=>s.phase!=='playing').every(s=>s.pose==='neutral'));
    assert.ok(messages.some(e=>e.type==='ended'));
    assert.equal(messages.filter(e=>e.type==='started').length,1);
    assert.ok(!messages.some(e=>e.type==='failed'||e.type==='fallback'));
