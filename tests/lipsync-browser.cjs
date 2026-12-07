@@ -13,7 +13,7 @@ test('生成動画は終端で切り替え音声を重複させず終了し、�
  execFileSync('ffmpeg',['-v','error','-y','-i',fixture,'-vn','-c:a','pcm_s16le',fixture+'.wav'],{windowsHide:true});
  const browser=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,args:['--autoplay-policy=no-user-gesture-required']});
  try{
-  for(const scenario of ['normal','clear','before-error','load-error','after-error','duplicate','short']){
+  for(const scenario of ['normal','clear','before-error','load-error','after-error','duplicate','short','manual']){
    const clear=scenario==='clear',fallback=['before-error','load-error'].includes(scenario);
    const page=await browser.newPage();const messages=[],errors=[];let peer,audioRequests=0;
    page.on('pageerror',error=>errors.push(error.message));
@@ -45,6 +45,14 @@ test('生成動画は終端で切り替え音声を重複させず終了し、�
    await page.waitForFunction(()=>video===speechVideo&&!pendingTransition);
    assert.equal(await page.evaluate(()=>speechVideo.muted),fallback);
    assert.equal(await page.evaluate(()=>$('mute').checked),true);
+   if(scenario==='manual'){
+    await page.locator('#speechFlag').uncheck();
+    assert.equal(await page.evaluate(()=>speechFlag),false);
+    await page.locator('#speechFlag').check();
+    await page.locator('#speechFlag').uncheck();
+    assert.equal(await page.evaluate(()=>AITuberTV.snapshot().phase),'playing');
+    assert.equal(await page.evaluate(()=>speechVideo.paused),false);
+   }
    if(scenario==='duplicate')peer.send(JSON.stringify({type:'utterance',id:'test',generation:0,mode:'lipsync',video_url:'/api/video/test',url:'/api/audio/test'}));
    if(scenario==='after-error'){
     await page.evaluate(()=>speechVideo.dispatchEvent(new Event('error')));

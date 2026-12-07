@@ -61,6 +61,27 @@
    };
    ws.onclose=()=>{connected=false;states.forEach(render);setTimeout(connect,1500);};
  }
+ // 定型文：LLMを通さず、サーバーの設定にある文をそのまま読み上げる。
+ async function speakPreset(index,text){
+   await window.AITuberChat.beforeSubmit();
+   const row=document.createElement('div');row.className='msg assistant';row.textContent=text;
+   const log=document.querySelector('#log');log.appendChild(row);log.scrollTop=log.scrollHeight;
+   const r=await fetch('/api/presets/'+index,{method:'POST'});
+   if(!r.ok)notice(r.status===409?'音声の順番待ちが満杯です':'定型文を送れませんでした');
+ }
+ async function loadPresets(){
+   const bar=document.querySelector('#presets');
+   const r=await fetch('/api/presets');if(!bar||!r.ok)return;
+   const items=await r.json();if(!items.length)return;
+   bar.append('定型文:');
+   items.forEach((item,i)=>{
+     const button=document.createElement('button');button.type='button';button.textContent=item.label;button.title=item.text;
+     button.onclick=()=>speakPreset(i,item.text).catch(e=>notice(e.message));
+     bar.appendChild(button);
+   });
+   bar.hidden=false;
+ }
+ loadPresets().catch(()=>{});
  setInterval(()=>{for(const state of states.values())if(!terminal.has(state.phase))render(state);},1000);
  connect();
 })();

@@ -1,7 +1,10 @@
 [llm]
+# 当面はCodex CLIで返答を作る: codex exec -m gpt-6-luna -c model_reasoning_effort=low
+# ローカルLLMに戻すときは backend = "llama_cpp"、model = "Qwen3.5-35B-A3B-GGUF-UD-MXFP4_MOE" にする。
+backend = "codex"
+model = "gpt-6-luna"
+reasoning_effort = "low"
 base_url = "http://127.0.0.1:1067/v1"
-model = "Qwen3.5-35B-A3B-GGUF-UD-MXFP4_MOE"
-backend = "llama_cpp"
 timeout_seconds = 180
 
 [speech]
@@ -28,3 +31,31 @@ seed = 42
 timeout_seconds = 600
 max_audio_seconds = 180
 disk_reserve_gib = 10
+
+# 静止画アバター（realtime_anime_avatar_spec.md）。enabled=true の間はSoulX動画を生成せず、
+# 背景・姿勢・口の静止画を合成して発話を表示する。falseで従来の [video] の動作に戻る。
+[avatar]
+enabled = true
+manifest = "avatar/rose/manifest.json"
+
+# チャット画面の「定型文」ボタン。LLMを通さず、この文をそのまま読み上げる。
+# [deny]・[palm_up]・[emphasis] を文の直前に書くと、その身ぶりを付ける（1つの文章で最大2個）。
+[[avatar.presets]]
+label = "あいさつ"
+text = "こんばんは、ロゼよ。今日もゆっくりしていってね。"
+
+[[avatar.presets]]
+label = "否定"
+text = "[deny]違うわよ、別にあなたのために待ってたわけじゃないんだから。"
+
+[[avatar.presets]]
+label = "説明"
+text = "[palm_up]ほら、例えばこの写真。光が斜めから当たってるでしょ？"
+
+[[avatar.presets]]
+label = "強調"
+text = "いい？[emphasis]大事なのは、毎日少しずつ続けることよ。"
+
+[[avatar.presets]]
+label = "身ぶり2つ"
+text = "[deny]そんなことないわ。[palm_up]ほら、ちゃんと見てみなさいよ。わたしの言ったとおりでしょ？"

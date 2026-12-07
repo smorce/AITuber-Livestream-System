@@ -9,6 +9,9 @@ import server
 from fastapi.testclient import TestClient
 from server import app, split_text, join_wavs, Hub
 
+LLAMA_LLM = {'base_url': 'http://127.0.0.1:1067/v1', 'model': 'Qwen3.5-35B-A3B-GGUF-UD-MXFP4_MOE',
+             'backend': 'llama_cpp', 'timeout_seconds': 180}
+
 
 def test_split_long_japanese():
     parts = split_text('あ' * 180 + '。短文です。')
@@ -179,6 +182,7 @@ def test_preview_cannot_claim_playback():
 
 
 def test_llm_only_completed_content_is_queued(monkeypatch):
+    monkeypatch.setitem(server.CONFIG, 'llm', LLAMA_LLM)
     real_client = httpx.AsyncClient
     async def synthesize(text):
         await asyncio.sleep(60)
@@ -188,7 +192,7 @@ def test_llm_only_completed_content_is_queued(monkeypatch):
         obj = json.loads(request.content)
         assert obj['model'] == server.CONFIG['llm']['model']
         assert obj['chat_template_kwargs'] == {'enable_thinking': False}
-        finish = obj['messages'][0]['content']
+        finish = obj['messages'][-1]['content']
         events = [
             {'choices':[{'delta':{'reasoning_content':'PRIVATE THOUGHT'}}]},
             {'choices':[{'delta':{'content':'本文です。'}}]},
@@ -225,6 +229,7 @@ def test_video_range_and_expiration(tmp_path):
 
 
 def test_video_failure_keeps_audio_and_queue(monkeypatch):
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': False})
     async def run():
         h = Hub()
         finished = asyncio.Event()
@@ -256,3 +261,176 @@ def test_video_failure_keeps_audio_and_queue(monkeypatch):
             except asyncio.CancelledError:
                 pass
     asyncio.run(run())
+
+
+def test_avatar_reply_hides_gesture_tags_and_queues_segments(monkeypatch):
+    monkeypatch.setitem(server.CONFIG, 'llm', LLAMA_LLM)
+    real_client = httpx.AsyncClient
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': True, 'manifest': 'avatar/rose/manifest.json'})
+    monkeypatch.setattr(server, 'avatar_gestures', lambda: ['deny', 'palm_up', 'emphasis'])
+    seen = {}
+    def upstream(request):
+        if request.url.path.endswith('/models'):
+            return httpx.Response(200, json={'data':[{'id':'test-model'}]})
+        obj = json.loads(request.content)
+        seen['messages'] = obj['messages']
+        events = [{'choices':[{'delta':{'content':c}}]} for c in ['[de', 'ny]ちがう。', '[palm_up]説明す', 'るね。']]
+        events.append({'choices':[{'delta':{},'finish_reason':'stop'}]})
+        return httpx.Response(200, text=''.join(server.sse(e) for e in events)+'data: [DONE]\n\n')
+    monkeypatch.setattr(server.httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(upstream)))
+    with TestClient(app) as client:
+        queued = []
+        monkeypatch.setattr(server.hub.jobs, 'put_nowait', queued.append)
+        r = client.post('/v1/chat/completions', json={'messages':[{'role':'user','content':'写真？'}]})
+        assert r.status_code == 200
+        shown = ''.join(json.loads(line[5:])['choices'][0]['delta'].get('content') or ''
+                        for line in r.text.splitlines() if line.startswith('data: {'))
+        assert shown == 'ちがう。説明するね。'
+        assert seen['messages'][0]['role'] == 'system' and '[deny]' in seen['messages'][0]['content']
+        assert seen['messages'][-1] == {'role':'user','content':'写真？'}
+        (_, _, segments), = queued
+        assert segments == [{'text':'ちがう。','gesture':'deny'}, {'text':'説明するね。','gesture':'palm_up'}]
+
+
+def test_avatar_worker_sends_gesture_anchors_without_video(monkeypatch):
+    from test_avatar import wav
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': True, 'manifest': 'avatar/rose/manifest.json'})
+    async def run():
+        h = Hub()
+        sent = []
+        class Owner:
+            async def send_json(self, event):
+                sent.append(event)
+        h.owner, h.ready = Owner(), True
+        async def notify(event):
+            pass
+        monkeypatch.setattr(h, 'notify', notify)
+        async def synthesize(text):
+            return wav([(0.1, 0), (0.9, 0.5)])
+        async def generate(ident, audio):
+            raise AssertionError('video must not be generated in avatar mode')
+        monkeypatch.setattr(h.speech, 'synthesize', synthesize)
+        monkeypatch.setattr(h.video_runtime, 'generate', generate)
+        ident = 'b' * 32
+        h.reserved.add(ident)
+        h.jobs.put_nowait((ident, 0, [{'text':'はい。','gesture':None}, {'text':'ちがう。','gesture':'deny'}]))
+        worker = asyncio.create_task(h.worker())
+        try:
+            for _ in range(200):
+                if sent:
+                    break
+                await asyncio.sleep(0.01)
+            event, = sent
+            assert event['mode'] == 'avatar'
+            assert event['manifest'] == '/avatar/rose/manifest.json'
+            assert event['gestures'][0]['gesture'] == 'deny'
+            assert abs(event['gestures'][0]['anchor'] - 1.1) <= 0.011
+        finally:
+            worker.cancel()
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
+    asyncio.run(run())
+
+
+CODEX_LLM = {'backend': 'codex', 'model': 'gpt-6-luna', 'reasoning_effort': 'low', 'timeout_seconds': 120}
+
+
+def test_codex_command_uses_requested_model_and_effort(tmp_path):
+    cmd = server.codex_command(CODEX_LLM, tmp_path, tmp_path / 'out.txt')
+    assert cmd[1:5] == ['exec', '-m', 'gpt-6-luna', '-c'] and cmd[5] == 'model_reasoning_effort=low'
+    assert {'--ephemeral', '--skip-git-repo-check'} <= set(cmd)
+    assert cmd[cmd.index('-s') + 1] == 'read-only'
+    assert cmd[cmd.index('-C') + 1] == str(tmp_path)
+    assert cmd[cmd.index('-o') + 1] == str(tmp_path / 'out.txt')
+
+
+def test_codex_prompt_contains_system_and_history():
+    prompt = server.codex_prompt([
+        {'role': 'system', 'content': '身ぶりの指示'},
+        {'role': 'user', 'content': 'こんにちは'},
+        {'role': 'assistant', 'content': 'なによ。', 'reasoning_content': 'PRIVATE'},
+        {'role': 'user', 'content': [{'type': 'text', 'text': '調子は？'}]},
+    ])
+    assert '身ぶりの指示' in prompt
+    assert prompt.index('こんにちは') < prompt.index('なによ。') < prompt.index('調子は？')
+    assert 'PRIVATE' not in prompt
+    assert prompt.rstrip().endswith('返答の本文だけを書いてください。')
+
+
+def test_codex_backend_replies_through_chat_and_queues_segments(monkeypatch):
+    monkeypatch.setitem(server.CONFIG, 'llm', CODEX_LLM)
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': True, 'manifest': 'avatar/rose/manifest.json'})
+    monkeypatch.setattr(server, 'avatar_gestures', lambda: ['deny', 'palm_up', 'emphasis'])
+    prompts = []
+    async def run_codex(config, prompt):
+        prompts.append(prompt)
+        return '[deny]ちがうわよ。別に嬉しくないし。'
+    monkeypatch.setattr(server, 'run_codex', run_codex)
+    with TestClient(app) as client:
+        queued = []
+        monkeypatch.setattr(server.hub.jobs, 'put_nowait', queued.append)
+        assert client.get('/v1/models').json()['data'][0]['id'] == 'gpt-6-luna'
+        assert client.get('/health').json()['busy'] is False
+        r = client.post('/v1/chat/completions', json={'messages':[{'role':'user','content':'やあ'}], 'enable_thinking': True})
+        assert r.status_code == 200
+        shown = ''.join(json.loads(line[5:])['choices'][0]['delta'].get('content') or ''
+                        for line in r.text.splitlines() if line.startswith('data: {'))
+        assert shown == 'ちがうわよ。別に嬉しくないし。'
+        assert 'data: [DONE]' in r.text
+        assert '[deny]' in prompts[0] and 'やあ' in prompts[0]
+        (_, _, segments), = queued
+        assert segments == [{'text':'ちがうわよ。別に嬉しくないし。','gesture':'deny'}]
+
+
+def test_codex_failure_is_reported_to_chat(monkeypatch):
+    monkeypatch.setitem(server.CONFIG, 'llm', CODEX_LLM)
+    async def run_codex(config, prompt):
+        raise RuntimeError('codex exited with 1')
+    monkeypatch.setattr(server, 'run_codex', run_codex)
+    with TestClient(app) as client:
+        r = client.post('/v1/chat/completions', json={'messages':[{'role':'user','content':'やあ'}]})
+        assert 'codex exited with 1' in r.text
+        assert not server.hub.reserved
+
+
+PRESETS = [{'label': '否定', 'text': '[deny]違うわよ。[emphasis]大事なのはここ。'},
+           {'label': 'あいさつ', 'text': 'こんばんは。'}]
+
+
+def test_presets_are_listed_without_tags(monkeypatch):
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': True, 'manifest': 'avatar/rose/manifest.json', 'presets': PRESETS})
+    monkeypatch.setattr(server, 'avatar_gestures', lambda: ['deny', 'palm_up', 'emphasis'])
+    with TestClient(app) as client:
+        assert client.get('/api/presets').json() == [
+            {'label': '否定', 'text': '違うわよ。大事なのはここ。'}, {'label': 'あいさつ', 'text': 'こんばんは。'}]
+
+
+def test_preset_is_queued_without_llm(monkeypatch):
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': True, 'manifest': 'avatar/rose/manifest.json', 'presets': PRESETS})
+    monkeypatch.setattr(server, 'avatar_gestures', lambda: ['deny', 'palm_up', 'emphasis'])
+    async def no_llm(*args):
+        raise AssertionError('preset must not call the LLM')
+    monkeypatch.setattr(server, 'run_codex', no_llm)
+    with TestClient(app) as client:
+        queued = []
+        monkeypatch.setattr(server.hub.jobs, 'put_nowait', queued.append)
+        r = client.post('/api/presets/0')
+        assert r.status_code == 200
+        (ident, generation, segments), = queued
+        assert r.json() == {'id': ident, 'text': '違うわよ。大事なのはここ。'}
+        assert generation == server.hub.generation and ident in server.hub.reserved
+        assert segments == [{'text': '違うわよ。', 'gesture': 'deny'}, {'text': '大事なのはここ。', 'gesture': 'emphasis'}]
+        assert client.post('/api/presets/9').status_code == 404
+        assert client.post('/api/presets/0', headers={'Origin': 'https://example.com'}).status_code == 403
+
+
+def test_preset_without_avatar_queues_plain_text(monkeypatch):
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': False, 'presets': PRESETS})
+    with TestClient(app) as client:
+        queued = []
+        monkeypatch.setattr(server.hub.jobs, 'put_nowait', queued.append)
+        assert client.post('/api/presets/0').status_code == 200
+        (_, _, text), = queued
+        assert text == '違うわよ。大事なのはここ。'

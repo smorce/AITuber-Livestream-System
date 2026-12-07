@@ -15,6 +15,10 @@
  let startedAt=0,overlapAt=0,lastTick=performance.now(),heartbeatAt=0,lastReady=null,guardTimer=null,internalSeekUntil=0;
  const seen=new Set();
  let generated=false,generatedStarted=false,activeEvent=null;
+ // 静止画アバター：avatarSpeechは準備済み・再生中の発話、avatarCharacterは表示中のキャラクター。
+ // avatarFadeは待機動画との切り替え中の重ね合わせ（directionはin/out、videoは重ねる待機動画）。
+ let avatarSpeech=null,avatarCharacter=null,avatarVisible=false,avatarFade=null;
+ const AVATAR_RENDER_DELAY=.05;
  let fixedSpeech=speechVideo.src;
  function restoreSpeech(){if(!generated)return;generated=false;generatedStarted=false;speechVideo.pause();speechVideo.muted=true;speechVideo.src=fixedSpeech;speechVideo.load();}
  function loadSpeech(url){return new Promise((resolve,reject)=>{let timer;const clean=()=>{clearTimeout(timer);speechVideo.removeEventListener('loadeddata',ok);speechVideo.removeEventListener('error',bad);};const ok=()=>{clean();resolve();};const bad=()=>{clean();reject(new Error('Generated video download or decode failed'));};speechVideo.addEventListener('loadeddata',ok);speechVideo.addEventListener('error',bad);timer=setTimeout(bad,15000);speechVideo.src=url;speechVideo.load();});}
@@ -39,9 +43,35 @@
    if(pendingTransition){pendingTransition.to.pause();pendingTransition=null;}
    if(id&&notify)send({type:reason,id,generation,message});
    if(video!==speechVideo)restoreSpeech();
+   avatarSpeech=null;
+   if(avatarVisible)leaveAvatar();
  }
+ // 待機動画へ戻す。次の待機動画の最初のフレームが出るまでは、通常姿勢・閉じた口のアバターを表示し続ける。
+ function leaveAvatar(){
+   avatarSpeech=null;
+   if(!pendingTransition&&!pickIdle(true)){avatarVisible=false;avatarFade=null;}
+ }
+ function avatarPosition(){
+   const ts=context.getOutputTimestamp?.();
+   const now=ts&&ts.contextTime>0?ts.contextTime+(performance.now()-ts.performanceTime)/1000:context.currentTime;
+   return now-avatarSpeech.audioStart;
+ }
+ function avatarFrame(){
+   if(!avatarVisible||!avatarCharacter)return null;
+   const now=performance.now()/1000;
+   if(avatarFade?.direction==='out'&&AITuberAvatarCore.avatarOpacity(avatarFade,now)<=0){avatarFade=null;avatarVisible=false;return null;}
+   const playing=avatarSpeech?.audioStart!=null&&machine.phase==='playing';
+   const position=playing?avatarPosition():-Infinity;
+   const state=AITuberAvatarPlayer.frameState({character:avatarCharacter,speech:playing?avatarSpeech:null},position,now);
+   const opacity=AITuberAvatarCore.avatarOpacity(avatarFade,now);
+   if(avatarFade?.direction==='in'&&opacity>=1)avatarFade=null;
+   lastAvatarState={position,opacity,...state};
+   const canvas=AITuberAvatarPlayer.render(avatarCharacter,state);
+   return opacity<1&&avatarFade.video.readyState>=2?AITuberAvatarPlayer.blend(avatarCharacter,avatarFade.video,opacity):canvas;
+ }
+ let lastAvatarState=null;
  function fail(message){cancel('failed',true,message);if(video!==speechVideo&&video.ended&&!pendingTransition)pickIdle();status('Error: '+message);}
- function ready(){return owner&&context?.state==='running'&&!document.hidden&&!debugOn&&isVideo&&!pendingTransition&&!video.paused&&!custom&&(machine.id||(!speechFlag&&video!==speechVideo));}
+ function ready(){return owner&&context?.state==='running'&&!document.hidden&&!debugOn&&isVideo&&!pendingTransition&&!video.paused&&!custom&&(machine.id||loading||(!speechFlag&&video!==speechVideo));}
  function updateReady(){
    const value=!!ready();if(value!==lastReady){lastReady=value;send({type:'ready',ready:value});}
    if(socket?.readyState!==WebSocket.OPEN)return;
@@ -77,6 +107,10 @@
    if(machine.id||loading){send({type:'failed',id:event.id,generation});return;}
    loading=event;activeEvent=event;for(const clip of videos)clip.muted=true;
    try{
+     if(event.mode==='avatar'){
+       try{await prepareAvatar(event);return;}
+       catch(error){if(loading!==event||generation!==event.generation)return;avatarSpeech=null;send({type:'fallback',id:event.id,generation,message:error.message});}
+     }
      if(event.mode==='lipsync'){
        try{
          generated=true;generatedStarted=false;
@@ -90,10 +124,32 @@
      await prepareFixed(event);
    }catch(err){if(loading===event){loading=null;activeEvent=null;send({type:'failed',id:event.id,generation,message:err.message});status('Error: '+err.message);}}
  }
- async function prepareFixed(event){
-   const response=await fetch(event.url,{cache:'no-store'});
+ async function decodeAudio(url){
+   const response=await fetch(url,{cache:'no-store'});
    if(!response.ok)throw new Error('Audio download failed');
-   const decoded=await audioContext().decodeAudioData(await response.arrayBuffer());
+   return audioContext().decodeAudioData(await response.arrayBuffer());
+ }
+ async function prepareAvatar(event){
+   const [character,decoded]=await Promise.all([AITuberAvatarPlayer.load(event.manifest),decodeAudio(event.url)]);
+   if(loading!==event||generation!==event.generation)return;
+   if(!ready())throw new Error('TV is not ready for playback');
+   avatarCharacter=character;avatarSpeech=AITuberAvatarPlayer.speech(character,event.gestures||[],decoded);
+   AITuberAvatarPlayer.warm(character,video);
+   buffer=decoded;machine.prepare(event.id,decoded.duration);loading=null;
+   status('● 音声準備完了：待機動画の終端を待機');
+ }
+ // 待機動画の終端で表示を切り替え、描画準備時間と身ぶりの先行不足分だけ後ろに音声を予約する。
+ function startAvatar(){
+   const id=machine.id;
+   source=context.createBufferSource();source.buffer=buffer;source.connect(context.destination);
+   avatarSpeech.audioStart=context.currentTime+AVATAR_RENDER_DELAY+avatarSpeech.lead;
+   source.start(avatarSpeech.audioStart);
+   machine.start();setFlag(true);avatarVisible=true;avatarFade={direction:'in',start:performance.now()/1000,video};
+   for(const clip of videos)clip.muted=true;
+   send({type:'started',id,generation});
+ }
+ async function prepareFixed(event){
+   const decoded=await decodeAudio(event.url);
    if(loading!==event||generation!==event.generation)return;
    if(!ready())throw new Error('TV is not ready for playback');
    if(speechVideo.readyState<2)await loadSpeech(fixedSpeech);
@@ -128,6 +184,9 @@
    lastTick=now;
    if(owner&&heartbeatAt&&now-heartbeatAt>2500&&(machine.id||loading))fail('Playback connection timed out');
    if(generated&&video!==speechVideo&&!machine.id&&!loading&&!pendingTransition)restoreSpeech();
+   // 次の待機動画が動き出したら、アバターを薄くしながら動画へ戻す（消すのはavatarFrame）。
+   if(avatarVisible&&!avatarSpeech&&!pendingTransition&&!video.paused&&avatarFade?.direction!=='out')avatarFade={direction:'out',start:performance.now()/1000,video};
+   if(avatarFade?.direction==='out'&&AITuberAvatarCore.avatarOpacity(avatarFade,performance.now()/1000)<=0){avatarFade=null;avatarVisible=false;}
    updateReady();
    if(!machine.id)return;
    if(overlapAt&&video!==speechVideo&&now-overlapAt>cfg.max_idle_overlap*1000){fail('Speech video transition timeout');return;}
@@ -135,7 +194,13 @@
    if(machine.phase==='prepared'&&video!==speechVideo&&!pendingTransition&&!video.paused){
      const left=remaining(video);
      if(left<=cfg.flag_lead)setFlag(true);
-     if(!generated&&left<=machine.lead)startAudio();
+     if(!generated&&!avatarSpeech&&left<=machine.lead)startAudio();
+   }
+   if(machine.phase==='playing'&&avatarSpeech){
+     if(avatarPosition()>=avatarSpeech.duration){
+       const id=machine.id;machine.audioEnded(id);send({type:'audio_ended',id,generation});finish();leaveAvatar();
+     }
+     return;
    }
    if(machine.phase==='playing'&&generated){
      if(video===speechVideo&&speechVideo.ended&&!pendingTransition){window.AITuberTV.onClipEnded(speechVideo);return;}
@@ -162,7 +227,7 @@
      if(debugOn||!isVideo||video!==which||pendingTransition)return false;
      if(which===speechVideo){
        if(generated&&machine.id){const id=machine.id;machine.audioEnded(id);setFlag(false);send({type:'audio_ended',id,generation});finish();pickIdle(true);return true;}
-       if(generated){pickIdle(true);return true;}
+       if(generated){if(speechFlag)switchVideo(speechVideo);else pickIdle(true);return true;}
        if(machine.id){
          if(!machine.canIdle()){switchVideo(speechVideo);return true;}
          finish();pickIdle(true);return true;
@@ -171,6 +236,7 @@
        return false;
      }
      if(!clips.includes(which)||custom)return false;
+     if(machine.id&&machine.phase==='prepared'&&avatarSpeech){startAvatar();return true;}
      if(machine.id&&machine.phase==='prepared'&&generated){
        machine.start();setFlag(true);generatedStarted=true;overlapAt=performance.now();speechVideo.muted=false;
        switchVideo(speechVideo);
@@ -180,12 +246,13 @@
      }
      if(machine.id&&machine.phase==='prepared'){startAudio();}
      if(machine.id&&!machine.canIdle()){switchVideo(speechVideo);return true;}
-     if(speechFlag&&speechReady){switchVideo(speechVideo);return true;}
+     if(speechFlag&&speechReady&&!loading){switchVideo(speechVideo);return true;}
      if($('loop').checked)pickIdle();
      return true;
    },
    cancel,
-   snapshot(){return {phase:machine.phase,id:machine.id,mode:generated?'lipsync':'fixed',owner,generation,flag:speechFlag,clip:video===speechVideo?'D':names[clips.indexOf(video)],device:context?.state};}
+   avatarFrame,
+   snapshot(){return {phase:machine.phase,id:machine.id,mode:avatarSpeech?'avatar':generated?'lipsync':'fixed',owner,generation,flag:speechFlag,clip:avatarVisible?'avatar':video===speechVideo?'D':names[clips.indexOf(video)],device:context?.state,avatar:avatarVisible?lastAvatarState:null};}
  };
  function connect(){
    autoClaimed=false;
@@ -194,12 +261,16 @@
    socket.onclose=()=>{owner=false;lastReady=null;heartbeatAt=0;cancel('failed',false);status('Error: TV connection lost');setTimeout(connect,1500);};
  }
  // 既存操作の前に音声を停止し、エディターの操作結果を尊重する。
- const cancelIds=new Set(['pause','reset','debugFlag','debugIdle','debugSpeech','debugBlink','speechFlag','loadBtn']);
+ const cancelIds=new Set(['pause','reset','debugFlag','debugIdle','debugSpeech','debugBlink','loadBtn']);
  document.addEventListener('click',e=>{
    const id=e.target.closest('[id]')?.id;
    if(cancelIds.has(id))cancel();
  },true);
  document.addEventListener('change',e=>{
+   if(e.target.id==='speechFlag'){
+     setFlag(e.target.checked);
+     updateReady();
+   }
    if(['mediaFile','speechFile','settingsFile'].includes(e.target.id)){cancel();if(e.target.id==='mediaFile')custom=true;if(e.target.id==='speechFile')queueMicrotask(()=>{fixedSpeech=speechVideo.src;});}
  },true);
  document.addEventListener('visibilitychange',()=>{if(document.hidden){cancel('failed');send({type:'ready',ready:false});lastReady=false;}});

@@ -1,0 +1,87 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+const base=process.env.AITUBER_TEST_URL||'http://127.0.0.1:17863';
+
+// [秒, dB(nullは無音)] の正弦波を16bitモノラルWAVにする。
+function wav(parts,rate=48000){
+ const samples=[];
+ for(const [seconds,db] of parts){const a=db===null?0:10**(db/20)*Math.SQRT2;for(let i=0;i<Math.round(seconds*rate);i++)samples.push(a*Math.sin(2*Math.PI*220*i/rate));}
+ const buf=Buffer.alloc(44+samples.length*2);
+ buf.write('RIFF',0);buf.writeUInt32LE(36+samples.length*2,4);buf.write('WAVEfmt ',8);buf.writeUInt32LE(16,16);buf.writeUInt16LE(1,20);buf.writeUInt16LE(1,22);
+ buf.writeUInt32LE(rate,24);buf.writeUInt32LE(rate*2,28);buf.writeUInt16LE(2,32);buf.writeUInt16LE(16,34);buf.write('data',36);buf.writeUInt32LE(samples.length*2,40);
+ samples.forEach((s,i)=>buf.writeInt16LE(Math.max(-32768,Math.min(32767,Math.round(s*32767))),44+i*2));
+ return buf;
+}
+
+test('静止画アバター：身ぶりが音声より先に出て、口が音量で動き、終端で待機へ戻る',{timeout:120000},async()=>{
+ const audio=wav([[.5,-15],[.5,null],[.5,-30],[.5,-15]]);
+ const gestures=[{gesture:'deny',anchor:0},{gesture:'palm_up',anchor:1.0}];
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,args:['--autoplay-policy=no-user-gesture-required']});
+ try{
+  for(const scenario of ['normal','clear','missing-asset']){
+   const page=await browser.newPage();const messages=[],errors=[];let peer,audioRequests=0;
+   page.on('pageerror',error=>errors.push(error.message));
+   await page.route('**/api/audio/*',route=>{audioRequests++;return route.fulfill({contentType:'audio/wav',body:audio});});
+   if(scenario==='missing-asset')await page.route('**/avatar/rose/mouth_open.png',route=>route.fulfill({status:404,body:''}));
+   await page.routeWebSocket('**/ws?*',ws=>{
+    peer=ws;ws.onMessage(raw=>{const event=JSON.parse(raw);messages.push(event);if(event.type==='ping')ws.send(JSON.stringify({type:'pong'}));});
+    ws.send(JSON.stringify({type:'hello',owner:true,generation:0,flag_lead:.3,audio_lead:.15,off_lead:.2,max_idle_overlap:.3}));
+   });
+   await page.goto(base+'/'+encodeURIComponent('ブラウン管TV_配信プラットフォーム.html'));
+   await page.waitForFunction(()=>window.AITuberTV?.snapshot().device==='running'&&videos.every(v=>v.readyState>=2));
+   await page.evaluate(()=>{video.currentTime=video.duration-2;});
+   await page.waitForFunction(()=>!video.seeking);
+   peer.send(JSON.stringify({type:'utterance',id:'test',generation:0,mode:'avatar',url:'/api/audio/test',manifest:'/avatar/rose/manifest.json',gestures}));
+   if(scenario==='missing-asset'){
+    await page.waitForFunction(()=>AITuberTV.snapshot().phase==='prepared'&&AITuberTV.snapshot().mode==='fixed',{},{timeout:10000});
+    const fallback=messages.find(e=>e.type==='fallback');
+    assert.match(fallback.message,/口 open/);
+    peer.send(JSON.stringify({type:'clear',generation:1}));
+    await page.close();continue;
+   }
+   await page.waitForFunction(()=>AITuberTV.snapshot().phase==='prepared'&&AITuberTV.snapshot().mode==='avatar',{},{timeout:10000});
+   await page.evaluate(()=>{window.avatarLog=[];const id=setInterval(()=>{const s=AITuberTV.snapshot();if(s.avatar)avatarLog.push({...s.avatar,phase:s.phase});},5);window.stopAvatarLog=()=>clearInterval(id);});
+   await page.waitForFunction(()=>AITuberTV.snapshot().clip==='avatar',{},{timeout:10000});
+   if(scenario==='clear'){
+    await page.waitForFunction(()=>AITuberTV.snapshot().avatar?.position>.3);
+    peer.send(JSON.stringify({type:'clear',generation:1}));
+    await page.waitForFunction(()=>AITuberTV.snapshot().id===null&&AITuberTV.snapshot().clip!=='avatar');
+    assert.ok(!messages.some(e=>e.type==='ended'));
+    await page.close();continue;
+   }
+   await page.waitForFunction(()=>AITuberTV.snapshot().id===null,{},{timeout:10000});
+   await page.waitForFunction(()=>AITuberTV.snapshot().clip!=='avatar'&&!video.paused,{},{timeout:10000});
+   const log=await page.evaluate(()=>{stopAvatarLog();return avatarLog;});
+   const playing=log.filter(s=>s.phase==='playing'&&Number.isFinite(s.position));
+   // 冒頭の身ぶりは音声の0.2秒前から出ていて、その間の口は閉じたまま
+   const before=playing.filter(s=>s.position<0);
+   assert.ok(before.length>0,'音声前の描画がない');
+   assert.ok(before.filter(s=>s.position<-.205).every(s=>s.pose==='neutral'));
+   assert.ok(before.filter(s=>s.position>=-.195).every(s=>s.pose==='deny'));
+   assert.ok(before.some(s=>s.pose==='deny'),'冒頭の身ぶりが先行していない');
+   assert.ok(before.every(s=>s.mouth==='closed'));
+   const at=(from,to)=>{const xs=playing.filter(s=>s.position>=from&&s.position<to);assert.ok(xs.length>=5,`${from}〜${to}秒の描画記録が少ない`);return xs;};
+   assert.ok(at(.05,.45).every(s=>s.mouth==='open'));
+   assert.ok(at(.55,.95).every(s=>s.mouth==='closed'));
+   assert.ok(at(1.05,1.45).every(s=>s.mouth==='half'));
+   assert.ok(at(1.55,1.95).every(s=>s.mouth==='open'));
+   // 文中の身ぶりは anchor 1.0 の0.2秒前（0.8秒）から600ms
+   assert.ok(at(.45,.75).every(s=>s.pose==='neutral'));
+   assert.ok(at(.85,1.35).every(s=>s.pose==='palm_up'));
+   assert.ok(at(1.45,2).every(s=>s.pose==='neutral'));
+   // 待機動画との切り替えは重ねながら移る：入るときは薄い状態から、戻るときは音声の後で薄くなっていく
+   const fading=s=>s.opacity>0&&s.opacity<1;
+   assert.ok(log.some(s=>s.phase==='playing'&&fading(s)),'入るときのクロスフェードがない');
+   assert.ok(log[0].opacity<.5,'最初から濃く表示されている');
+   assert.ok(log.some(s=>s.phase!=='playing'&&fading(s)),'戻るときのクロスフェードがない');
+   assert.ok(playing.filter(s=>s.position>.3).every(s=>s.opacity===1));
+   assert.ok(messages.some(e=>e.type==='ended'));
+   assert.equal(messages.filter(e=>e.type==='started').length,1);
+   assert.ok(!messages.some(e=>e.type==='failed'||e.type==='fallback'));
+   assert.equal(audioRequests,1);
+   assert.deepEqual(errors,[]);
+   await page.close();
+  }
+ }finally{await browser.close();}
+});

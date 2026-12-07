@@ -4,8 +4,10 @@ from contextlib import asynccontextmanager, suppress
 import io
 import json
 import logging
+import os
 from pathlib import Path
 import re
+import shutil
 import tomllib
 import time
 from uuid import uuid4
@@ -16,6 +18,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from avatar_runtime import GestureTagFilter, gesture_anchors
 from speech_runtime import SpeechRuntime
 from video_runtime import VideoRuntime
 
@@ -30,6 +33,99 @@ def split_text(text):
     for sentence in re.findall(r'[^。！？!?、\n]+[。！？!?、\n]*|[。！？!?、\n]+', text):
         parts.extend(sentence[i:i + 70] for i in range(0, len(sentence), 70))
     return [p for p in parts if p.strip()]
+
+
+def avatar_config():
+    return CONFIG.get('avatar', {})
+
+
+def avatar_gestures():
+    """素材一覧に登録された身ぶり（通常姿勢以外）。素材一覧が無ければ空。"""
+    try:
+        manifest = json.loads((ROOT / avatar_config()['manifest']).read_text(encoding='utf-8'))
+    except (KeyError, OSError, ValueError):
+        return []
+    return [name for name in manifest.get('poses', {}) if name != 'neutral']
+
+
+GESTURE_HINTS = {
+    'deny': '手のひらを向けて制する。否定・打ち消し・断り（違う、〜じゃない、〜じゃなくて、〜ではない、そんなことない、いや、ダメ、別に〜ないし）',
+    'palm_up': '手のひらを上に向けて差し出す。説明・例示・提案（ほら、例えば、〜してみたら）',
+    'emphasis': '人差し指を立てる。強調・要点・注意（大事なのは、ポイントは、絶対に）',
+}
+# 実在する身ぶりだけで例を作るため、登録された身ぶりの組み合わせごとに用意する。
+GESTURE_RULES = {'deny': '否定の言葉で始まる文には必ず[deny]を付けます。相手の言葉を否定・訂正して返すときは、最初のタグを[deny]にします。'}
+GESTURE_EXAMPLE = ('deny', 'emphasis'), '例: [deny]違うわよ、AIの絵じゃないの。[emphasis]大事なのは光の当て方よ。'
+
+
+def gesture_instruction(gestures):
+    names = '、'.join(f'[{g}]={GESTURE_HINTS.get(g, g)}' for g in gestures)
+    rules = ''.join(rule for g, rule in GESTURE_RULES.items() if g in gestures)
+    example = GESTURE_EXAMPLE[1] if set(GESTURE_EXAMPLE[0]) <= set(gestures) else ''
+    return ('返答の読み上げに合わせて身ぶりを付けられます。使える身ぶり: ' + names + '。'
+            '身ぶりを付けたい文や語の直前にタグを1つ書いてください。内容に合う身ぶりを選び、1つの返答で最大2個、不要なら付けません。'
+            + rules + example +
+            'タグは表示されず、読み上げもされません。返答は1〜4文、120文字程度までにしてください。')
+
+
+def with_instruction(messages, instruction):
+    if messages and messages[0].get('role') == 'system' and isinstance(messages[0].get('content'), str):
+        return [{**messages[0], 'content': messages[0]['content'] + '\n\n' + instruction}, *messages[1:]]
+    return [{'role': 'system', 'content': instruction}, *messages]
+
+
+CODEX_PREAMBLE = ('あなたはライブ配信のアバターとして、視聴者のチャットに日本語で返答します。'
+                  'ツールやファイルは使わず、下の会話に続く返答を考えてください。')
+CODEX_ROLES = {'system': '指示', 'user': '視聴者', 'assistant': 'あなた'}
+
+
+def codex_prompt(messages):
+    """チャット履歴をCodexへ渡す1つの文章にまとめる。思考過程（reasoning_content）は渡さない。"""
+    lines = [CODEX_PREAMBLE, '']
+    for message in messages:
+        content = message.get('content') or ''
+        if isinstance(content, list):
+            content = ''.join(part.get('text', '') for part in content if isinstance(part, dict))
+        lines.append(f"[{CODEX_ROLES.get(message.get('role'), message.get('role'))}]\n{content}\n")
+    lines.append('上の会話に続く「あなた」の返答の本文だけを書いてください。')
+    return '\n'.join(lines)
+
+
+def codex_command(config, workdir, output):
+    binary = config.get('executable') or shutil.which('codex')
+    if not binary:
+        raise RuntimeError('codex executable not found; install Codex CLI or set llm.executable')
+    return [binary, 'exec', '-m', config['model'], '-c', f"model_reasoning_effort={config['reasoning_effort']}",
+            '--ephemeral', '--skip-git-repo-check', '-s', 'read-only', '-C', str(workdir), '-o', str(output)]
+
+
+async def run_codex(config, prompt):
+    """`codex exec` に標準入力で指示を渡し、最後の返答を返す。中断・時間切れでは子プロセスごと終了する。"""
+    workdir = ROOT / '.runtime/codex-llm'
+    workdir.mkdir(parents=True, exist_ok=True)
+    output = workdir / f'{uuid4().hex}.txt'
+    process = await asyncio.create_subprocess_exec(
+        *codex_command(config, workdir, output), stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        creationflags=0x08000000 if os.name == 'nt' else 0)
+    try:
+        _, stderr = await asyncio.wait_for(process.communicate(prompt.encode('utf-8')), config['timeout_seconds'])
+        if process.returncode != 0:
+            tail = stderr.decode('utf-8', 'replace').strip().splitlines()[-3:]
+            raise RuntimeError(f'codex exited with {process.returncode}: ' + ' / '.join(tail))
+        return output.read_text(encoding='utf-8').strip()
+    except BaseException:
+        if process.returncode is None:
+            if os.name == 'nt':
+                killer = await asyncio.create_subprocess_exec('taskkill', '/T', '/F', '/PID', str(process.pid),
+                                                              stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                await killer.wait()
+            else:
+                process.kill()
+            await process.wait()
+        raise
+    finally:
+        output.unlink(missing_ok=True)
 
 
 def join_wavs(chunks):
@@ -57,6 +153,7 @@ class Hub:
         self.pending = deque()
         self.audio = {}
         self.video = {}
+        self.gestures = {}
         self.video_runtime = VideoRuntime(CONFIG.get('video', {}), ROOT, ROOT / '.runtime/video')
         self.owner = None
         self.ready = False
@@ -76,6 +173,7 @@ class Hub:
         for ident in list(self.video):
             self.video_runtime.cleanup(ident)
         self.video.clear()
+        self.gestures.clear()
         self.reserved.clear()
         self.speech_states.clear()
         self.current = None
@@ -113,11 +211,14 @@ class Hub:
         if self.owner and self.ready and self.current is None and self.pending:
             self.current = self.pending.popleft()
             await self.set_speech_status(self.current, 'preparing_playback', self.generation)
-            await self.owner.send_json({'type': 'utterance', 'id': self.current,
-                                        'generation': self.generation,
-                                        'url': '/api/audio/' + self.current,
-                                        'mode': 'lipsync' if self.current in self.video else 'fixed',
-                                        'video_url': '/api/video/' + self.current if self.current in self.video else None})
+            event = {'type': 'utterance', 'id': self.current, 'generation': self.generation,
+                     'url': '/api/audio/' + self.current,
+                     'mode': 'lipsync' if self.current in self.video else 'fixed',
+                     'video_url': '/api/video/' + self.current if self.current in self.video else None}
+            if self.current in self.gestures:
+                event.update(mode='avatar', manifest='/' + avatar_config()['manifest'],
+                             gestures=self.gestures[self.current])
+            await self.owner.send_json(event)
 
     async def worker(self):
         while True:
@@ -126,7 +227,9 @@ class Hub:
             if generation != self.generation:
                 continue
             try:
-                parts = split_text(text)
+                segments = text if isinstance(text, list) else [{'text': text, 'gesture': None}]
+                segment_parts = [split_text(segment['text']) for segment in segments]
+                parts = [part for group in segment_parts for part in group]
                 completed = 0
                 async def runtime_status(phase, **details):
                     await self.set_speech_status(ident, phase, generation, completed=completed, total=len(parts), **details)
@@ -134,13 +237,18 @@ class Hub:
                 await runtime_status('loading' if self.speech.process is None else 'synthesizing')
                 async def generate():
                     nonlocal completed
-                    chunks = []
-                    for part in parts:
-                        chunks.append(await self.speech.synthesize(part))
-                        completed += 1
-                        await runtime_status('synthesizing')
-                    audio = join_wavs(chunks)
-                    if CONFIG.get('video', {}).get('enabled'):
+                    grouped = []
+                    for segment, group in zip(segments, segment_parts):
+                        grouped.append({'gesture': segment['gesture'], 'chunks': []})
+                        for part in group:
+                            grouped[-1]['chunks'].append(await self.speech.synthesize(part))
+                            completed += 1
+                            await runtime_status('synthesizing')
+                    audio = join_wavs([chunk for segment in grouped for chunk in segment['chunks']])
+                    if avatar_config().get('enabled'):
+                        if generation == self.generation:
+                            self.gestures[ident] = gesture_anchors(grouped)
+                    elif CONFIG.get('video', {}).get('enabled'):
                         self.video_runtime.on_status = runtime_status
                         try:
                             path = await self.video_runtime.generate(ident, audio)
@@ -216,6 +324,9 @@ async def config():
 
 @app.get('/health')
 async def health():
+    if CONFIG['llm'].get('backend') == 'codex':
+        return {'status': 'ok', 'backend': 'codex', 'busy': hub.llm_lock.locked(),
+                'speech_device': hub.speech.actual_device or hub.speech.device, 'queue': len(hub.reserved)}
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
             r = await client.get(CONFIG['llm']['base_url'].removesuffix('/v1') + '/health')
@@ -228,6 +339,8 @@ async def health():
 
 @app.get('/v1/models')
 async def models():
+    if CONFIG['llm'].get('backend') == 'codex':
+        return {'object': 'list', 'data': [{'id': CONFIG['llm']['model'], 'object': 'model', 'owned_by': 'codex'}]}
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
             r = await client.get(CONFIG['llm']['base_url'] + '/models')
@@ -241,6 +354,42 @@ def sse(data):
     return 'data: ' + json.dumps(data, ensure_ascii=False) + '\n\n'
 
 
+async def enqueue_speech(generation, payload):
+    """読み上げを予約して音声合成の順番に入れる。満杯なら None。"""
+    if len(hub.reserved) >= CONFIG['playback']['queue_limit']:
+        return None
+    ident = uuid4().hex
+    hub.reserved.add(ident)
+    await hub.set_speech_status(ident, 'queued', generation)
+    hub.jobs.put_nowait((ident, generation, payload))
+    return ident
+
+
+def parse_preset(text):
+    """身ぶりタグ付きの定型文を、表示文と合成用の内容に分ける。"""
+    gestures = avatar_gestures() if avatar_config().get('enabled') else []
+    tags = GestureTagFilter(gestures)
+    shown = tags.feed(text) + tags.finish()
+    return shown, tags.segments() if gestures else shown
+
+
+@app.get('/api/presets')
+async def presets():
+    return [{'label': p['label'], 'text': parse_preset(p['text'])[0]} for p in avatar_config().get('presets', [])]
+
+
+@app.post('/api/presets/{index}')
+async def speak_preset(index: int):
+    items = avatar_config().get('presets', [])
+    if not 0 <= index < len(items):
+        raise HTTPException(404, 'Unknown preset')
+    shown, payload = parse_preset(items[index]['text'])
+    ident = await enqueue_speech(hub.generation, payload)
+    if not ident:
+        raise HTTPException(409, 'Speech queue is full')
+    return {'id': ident, 'text': shown}
+
+
 @app.post('/v1/chat/completions')
 async def chat(request: Request):
     body = await request.json()
@@ -249,52 +398,72 @@ async def chat(request: Request):
     if hub.llm_lock.locked():
         raise HTTPException(409, 'Another LLM request is active')
     generation = hub.generation
+    gestures = avatar_gestures() if avatar_config().get('enabled') else []
+    tags = GestureTagFilter(gestures) if gestures else None
 
     async def stream():
         async with hub.llm_lock:
             hub.llm_task = asyncio.current_task()
             content, finish, truncated = '', None, False
             try:
-                async with httpx.AsyncClient(trust_env=False, timeout=CONFIG['llm']['timeout_seconds']) as client:
-                    model_data = await client.get(CONFIG['llm']['base_url'] + '/models')
-                    model_data.raise_for_status()
-                    payload = dict(body)
-                    payload['model'] = CONFIG['llm'].get('model', model_data.json()['data'][0]['id'])
-                    if CONFIG['llm'].get('backend') == 'llama_cpp':
-                        payload['chat_template_kwargs'] = {'enable_thinking': bool(payload.pop('enable_thinking', False))}
-                        for field in ('reasoning', 'reasoning_effort', 'reasoning_budget', 'reasoning_budget_tokens', 'reasoning_budget_message'):
-                            payload.pop(field, None)
-                    payload['stream'] = True
-                    payload.pop('generation', None)
-                    async with client.stream('POST', CONFIG['llm']['base_url'] + '/chat/completions', json=payload) as upstream:
-                        upstream.raise_for_status()
-                        async for line in upstream.aiter_lines():
-                            if generation != hub.generation:
-                                return
-                            if not line.startswith('data:'):
-                                continue
-                            raw = line[5:].strip()
-                            if raw == '[DONE]':
-                                break
-                            obj = json.loads(raw)
-                            truncated = truncated or bool(obj.get('truncated'))
-                            if obj.get('error'):
+                if CONFIG['llm'].get('backend') == 'codex':
+                    messages = body['messages']
+                    if tags:
+                        messages = with_instruction(messages, gesture_instruction(gestures))
+                    reply = await run_codex(CONFIG['llm'], codex_prompt(messages))
+                    if generation != hub.generation:
+                        return
+                    shown = tags.feed(reply) if tags else reply
+                    content, finish = shown, 'stop'
+                    if shown:
+                        yield sse({'choices': [{'index': 0, 'delta': {'content': shown}}]})
+                    yield sse({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]})
+                else:
+                    async with httpx.AsyncClient(trust_env=False, timeout=CONFIG['llm']['timeout_seconds']) as client:
+                        model_data = await client.get(CONFIG['llm']['base_url'] + '/models')
+                        model_data.raise_for_status()
+                        payload = dict(body)
+                        payload['model'] = CONFIG['llm'].get('model', model_data.json()['data'][0]['id'])
+                        if CONFIG['llm'].get('backend') == 'llama_cpp':
+                            payload['chat_template_kwargs'] = {'enable_thinking': bool(payload.pop('enable_thinking', False))}
+                            for field in ('reasoning', 'reasoning_effort', 'reasoning_budget', 'reasoning_budget_tokens', 'reasoning_budget_message'):
+                                payload.pop(field, None)
+                        payload['stream'] = True
+                        payload.pop('generation', None)
+                        if tags:
+                            payload['messages'] = with_instruction(payload['messages'], gesture_instruction(gestures))
+                        async with client.stream('POST', CONFIG['llm']['base_url'] + '/chat/completions', json=payload) as upstream:
+                            upstream.raise_for_status()
+                            async for line in upstream.aiter_lines():
+                                if generation != hub.generation:
+                                    return
+                                if not line.startswith('data:'):
+                                    continue
+                                raw = line[5:].strip()
+                                if raw == '[DONE]':
+                                    break
+                                obj = json.loads(raw)
+                                truncated = truncated or bool(obj.get('truncated'))
+                                if obj.get('error'):
+                                    yield sse(obj)
+                                    return
+                                choices = obj.get('choices') or []
+                                if choices:
+                                    choice = choices[0]
+                                    delta = choice.get('delta') or {}
+                                    if tags and delta.get('content'):
+                                        delta['content'] = tags.feed(delta['content'])
+                                    content += delta.get('content') or ''
+                                    finish = choice.get('finish_reason') or finish
                                 yield sse(obj)
-                                return
-                            choices = obj.get('choices') or []
-                            if choices:
-                                choice = choices[0]
-                                content += choice.get('delta', {}).get('content') or ''
-                                finish = choice.get('finish_reason') or finish
-                            yield sse(obj)
+                if tags:
+                    rest = tags.finish()
+                    if rest:
+                        content += rest
+                        yield sse({'choices': [{'index': 0, 'delta': {'content': rest}}]})
                 if generation == hub.generation and finish == 'stop' and not truncated and content.strip():
-                    if len(hub.reserved) >= CONFIG['playback']['queue_limit']:
+                    if not await enqueue_speech(generation, tags.segments() if tags else content):
                         yield sse({'speech_error': 'Speech queue is full; reply was not queued'})
-                    else:
-                        ident = uuid4().hex
-                        hub.reserved.add(ident)
-                        await hub.set_speech_status(ident, 'queued', generation)
-                        hub.jobs.put_nowait((ident, generation, content))
                 yield 'data: [DONE]\n\n'
             except asyncio.CancelledError:
                 raise
@@ -396,6 +565,7 @@ async def websocket(ws: WebSocket):
                 if event.get('type') in ('ended', 'failed', 'cancelled'):
                     ident = hub.current
                     hub.audio.pop(ident, None)
+                    hub.gestures.pop(ident, None)
                     if hub.video.pop(ident, None):
                         hub.video_runtime.cleanup(ident)
                     hub.reserved.discard(ident)
@@ -410,6 +580,7 @@ async def websocket(ws: WebSocket):
             hub.ready = False
             if hub.current:
                 hub.audio.pop(hub.current, None)
+                hub.gestures.pop(hub.current, None)
                 if hub.video.pop(hub.current, None):
                     hub.video_runtime.cleanup(hub.current)
                 hub.reserved.discard(hub.current)
@@ -443,8 +614,11 @@ async def review_video(ident: str):
     return FileResponse(entry[0], media_type='video/mp4', headers={'Cache-Control': 'no-store'})
 
 
-PUBLIC = {'web/index.html', 'web/soulx-review.html', 'web/playback-core.js', 'web/tv-controller.js', 'web/chat-bridge.js', TV}
+PUBLIC = {'web/index.html', 'web/soulx-review.html', 'web/playback-core.js', 'web/tv-controller.js', 'web/chat-bridge.js',
+          'web/avatar-core.js', 'web/avatar-player.js', TV}
 PUBLIC.update(p.name for p in ROOT.iterdir() if p.suffix.lower() in ('.mp4', '.png'))
+PUBLIC.update(p.relative_to(ROOT).as_posix() for p in (ROOT / 'avatar').rglob('*')
+              if p.suffix.lower() in ('.png', '.json') and p.is_file())
 
 
 @app.get('/')

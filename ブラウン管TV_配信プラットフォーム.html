@@ -68,7 +68,7 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;height:15
   <aside class="sidebar"><h2>調整パネル</h2><p class="intro">動画・画像を差し替えて、テレビの画面内で表示位置や見え方を調整できます。</p>
     <section class="section"><h3>01 / 素材を指定</h3>
       <label class="pick" for="mediaFile">＋ 動画または画像を選択</label><input id="mediaFile" class="file-input" type="file" accept="video/*,image/*"><div id="mediaName" class="file-name">初期動画：待機A：髪に触れて微笑むロゼ.mp4</div>
-      <label class="pick secondary" for="speechFile">＋ 発話用動画を選択</label><input id="speechFile" class="file-input" type="file" accept="video/*"><div id="speechName" class="file-name">発話用動画：待機D：ニュース原稿を読むロゼ.mp4（同じフォルダから読み込み）</div>
+      <label class="pick secondary" for="speechFile">＋ 発話用動画を選択</label><input id="speechFile" class="file-input" type="file" accept="video/*"><div id="speechName" class="file-name">発話用動画：待機D：ニュース原稿を読むロゼ.mp4</div>
       <label class="pick secondary" for="frameFile">TV枠画像を変更</label><input id="frameFile" class="file-input" type="file" accept="image/*"><div id="frameName" class="file-name">ブラウン管TVの枠.png</div>
     </section>
     <section class="section"><h3>02 / 位置・サイズ</h3><div id="positionMode" class="file-name" style="margin:6px 0 12px;color:#e3b782">調整対象：アイドリング動画</div>
@@ -619,12 +619,15 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
    // デコード済みの次フレームがある場合に限って動画ソースを切り替える。
    finishPendingTransition();
    const displayedVideo=debugOn?debugClip:video;
-   const src=isVideo?displayedVideo:still;
-   const ready=isVideo?(displayedVideo.readyState>=2 && displayedVideo.videoWidth>0 && !displayedVideo.seeking):(still.complete&&still.naturalWidth>0);
-   const sw=isVideo?displayedVideo.videoWidth:still.naturalWidth,sh=isVideo?displayedVideo.videoHeight:still.naturalHeight;
+   // 発話中は静止画アバターを合成したCanvasを映像の代わりに使う。
+   const avatar=!debugOn&&isVideo?window.AITuberTV?.avatarFrame?.():null;
+   const src=avatar||(isVideo?displayedVideo:still);
+   const ready=avatar?true:isVideo?(displayedVideo.readyState>=2 && displayedVideo.videoWidth>0 && !displayedVideo.seeking):(still.complete&&still.naturalWidth>0);
+   const sw=avatar?avatar.width:isVideo?displayedVideo.videoWidth:still.naturalWidth,sh=avatar?avatar.height:isVideo?displayedVideo.videoHeight:still.naturalHeight;
+   const frameTime=avatar?avatar.frameVersion:isVideo?displayedVideo.currentTime:0;
    if(ready){
-     if(lastSource!==src||(!isVideo||displayedVideo.currentTime!==lastTime)){
-       try{gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);lastSource=src;lastTime=isVideo?displayedVideo.currentTime:0;lastWidth=sw;lastHeight=sh;hasValidFrame=true;}catch(e){console.warn('映像テクスチャの更新エラー',e);}
+     if(lastSource!==src||!isVideo||frameTime!==lastTime){
+       try{gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);lastSource=src;lastTime=frameTime;lastWidth=sw;lastHeight=sh;hasValidFrame=true;}catch(e){console.warn('映像テクスチャの更新エラー',e);}
      }
    }
    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
@@ -653,5 +656,7 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
 syncVideoSettings();updateSpeechUI();render();
 </script>
 <script src="web/playback-core.js"></script>
-<script src="web/tv-controller.js?v=3"></script>
+<script src="web/avatar-core.js?v=2"></script>
+<script src="web/avatar-player.js?v=2"></script>
+<script src="web/tv-controller.js?v=7"></script>
 </body></html>

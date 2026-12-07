@@ -122,6 +122,16 @@
       width: 100%;
       margin: 0 auto;
     }
+    .presets {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .presets button { padding: 5px 10px; font-size: 12px; }
     .compose-row {
       display: flex;
       gap: 8px;
@@ -251,6 +261,7 @@
   </header>
   <div id="log"></div>
   <form id="form" class="compose">
+    <div id="presets" class="presets" hidden></div>
     <div class="compose-row">
       <textarea id="input" rows="2" placeholder="メッセージを入力（Enter で送信、Shift+Enter で改行）" autofocus></textarea>
       <div class="compose-actions">
@@ -729,6 +740,6 @@
       }
     });
   </script>
-<script src="/web/chat-bridge.js?v=3"></script>
+<script src="/web/chat-bridge.js?v=4"></script>
 </body>
 </html>

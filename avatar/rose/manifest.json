@@ -1,0 +1,61 @@
+{
+ "name": "rose",
+ "size": {
+  "width": 480,
+  "height": 480
+ },
+ "view": {
+  "x": 0,
+  "y": 0,
+  "width": 480,
+  "height": 480
+ },
+ "background": "background.png",
+ "poses": {
+  "neutral": {
+   "image": "neutral.png",
+   "eyes_closed": "neutral_eyes_closed.png",
+   "mouth": {
+    "x": 205,
+    "y": 179,
+    "width": 64,
+    "height": 63
+   }
+  },
+  "deny": {
+   "image": "deny.png",
+   "eyes_closed": "deny_eyes_closed.png",
+   "mouth": {
+    "x": 205,
+    "y": 179,
+    "width": 64,
+    "height": 63
+   }
+  },
+  "palm_up": {
+   "image": "palm_up.png",
+   "eyes_closed": "palm_up_eyes_closed.png",
+   "mouth": {
+    "x": 205,
+    "y": 179,
+    "width": 64,
+    "height": 63
+   }
+  },
+  "emphasis": {
+   "image": "emphasis.png",
+   "eyes_closed": "emphasis_eyes_closed.png",
+   "mouth": {
+    "x": 205,
+    "y": 179,
+    "width": 64,
+    "height": 63
+   }
+  }
+ },
+ "mouths": {
+  "closed": "mouth_closed.png",
+  "half": "mouth_half.png",
+  "open": "mouth_open.png"
+ }
+}
