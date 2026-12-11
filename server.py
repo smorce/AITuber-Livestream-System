@@ -40,18 +40,39 @@ def avatar_config():
 
 
 def avatar_gestures():
-    """素材一覧に登録された身ぶり（通常姿勢以外）。素材一覧が無ければ空。"""
+    """素材一覧に登録された身ぶり（通常姿勢以外）。素材一覧が無ければ空。
+
+    キーフレーム動画の一覧があれば、キーフレームに付いたタグを使う（読めなければ静止画の身ぶり）。
+    """
     try:
-        manifest = json.loads((ROOT / avatar_config()['manifest']).read_text(encoding='utf-8'))
+        path = ROOT / avatar_config()['manifest']
+        manifest = json.loads(path.read_text(encoding='utf-8'))
     except (KeyError, OSError, ValueError):
         return []
-    return [name for name in manifest.get('poses', {}) if name != 'neutral']
+    if manifest.get('videos'):
+        try:
+            graph = json.loads((path.parent / manifest['videos']).read_text(encoding='utf-8'))
+            return list(dict.fromkeys(tag for tags in graph['keyframes'].values() for tag in tags))
+        except (KeyError, OSError, ValueError):
+            pass
+    return list(manifest.get('tags', {}))
 
 
 GESTURE_HINTS = {
     'deny': '手のひらを向けて制する。否定・打ち消し・断り（違う、〜じゃない、〜じゃなくて、〜ではない、そんなことない、いや、ダメ、別に〜ないし）',
     'palm_up': '手のひらを上に向けて差し出す。説明・例示・提案（ほら、例えば、〜してみたら）',
     'emphasis': '人差し指を立てる。強調・要点・注意（大事なのは、ポイントは、絶対に）',
+    'wave': '手を振る。あいさつ・呼びかけ（こんにちは、やっほー、またね）',
+    'hand_chest': '胸に手を当てる。自分のこと・本心（私は、私に任せて、正直に言うと）',
+    'shrug': '両手を広げる。お手上げ・わからない・仕方ない（さあね、知らないわよ、しょうがないわね）',
+    'think': 'あごに指を当てる。考える・迷う（うーん、そうね…、どうかしら）',
+    'fist': '小さくガッツポーズ。意気込み・喜び・応援（よし、がんばる、やったわ、任せなさい）',
+    'thanks': '胸の前で両手を合わせる。お礼・お願い・謝罪（ありがとう、お願い、ごめんね）',
+    'smile': '笑顔。うれしい・楽しい（ふふっ、うれしい、楽しみ）',
+    'shy': '照れる・目をそらす。褒められた・本音がばれた（べ、別に、そんなこと言われても）',
+    'cross_arms': '腕を組む。不満・すねる・強がり（ふん、知らないわよ、勝手にすれば）',
+    'surprised': '驚く（えっ、うそ、本当に？）',
+    'troubled': '困る・もじもじする（どうしよう、困ったわね、ごめんなさい…）',
 }
 # 実在する身ぶりだけで例を作るため、登録された身ぶりの組み合わせごとに用意する。
 GESTURE_RULES = {'deny': '否定の言葉で始まる文には必ず[deny]を付けます。相手の言葉を否定・訂正して返すときは、最初のタグを[deny]にします。'}
@@ -618,7 +639,7 @@ PUBLIC = {'web/index.html', 'web/soulx-review.html', 'web/playback-core.js', 'we
           'web/avatar-core.js', 'web/avatar-player.js', TV}
 PUBLIC.update(p.name for p in ROOT.iterdir() if p.suffix.lower() in ('.mp4', '.png'))
 PUBLIC.update(p.relative_to(ROOT).as_posix() for p in (ROOT / 'avatar').rglob('*')
-              if p.suffix.lower() in ('.png', '.json') and p.is_file())
+              if p.suffix.lower() in ('.png', '.json', '.mp4') and p.is_file())
 
 
 @app.get('/')

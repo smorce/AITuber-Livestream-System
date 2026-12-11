@@ -11,51 +11,683 @@
   "height": 480
  },
  "background": "background.png",
- "poses": {
+ "videos": "videos/videos.json",
+ "faces": {
   "neutral": {
-   "image": "neutral.png",
-   "eyes_closed": "neutral_eyes_closed.png",
+   "eyes": {
+    "closed": "neutral_eyes_closed.png",
+    "half": "neutral_eyes_half.png",
+    "left": "neutral_eyes_left.png",
+    "right": "neutral_eyes_right.png",
+    "down": "neutral_eyes_down.png"
+   },
    "mouth": {
     "x": 205,
     "y": 179,
     "width": 64,
     "height": 63
+   },
+   "mouths": {
+    "closed": "mouth_closed.png",
+    "half": "mouth_half.png",
+    "open": "mouth_open.png",
+    "i": "mouth_i.png",
+    "u": "mouth_u.png",
+    "o": "mouth_o.png"
    }
   },
-  "deny": {
-   "image": "deny.png",
-   "eyes_closed": "deny_eyes_closed.png",
+  "nod": {
+   "eyes": {
+    "closed": "nod_eyes_closed.png",
+    "left": "nod_eyes_left.png",
+    "right": "nod_eyes_right.png",
+    "down": "nod_eyes_down.png"
+   },
    "mouth": {
     "x": 205,
-    "y": 179,
-    "width": 64,
-    "height": 63
+    "y": 187,
+    "width": 62,
+    "height": 66
+   },
+   "mouths": {
+    "closed": "nod_mouth_closed.png",
+    "half": "nod_mouth_half.png",
+    "open": "nod_mouth_open.png",
+    "i": "nod_mouth_i.png",
+    "u": "nod_mouth_u.png",
+    "o": "nod_mouth_o.png"
    }
   },
-  "palm_up": {
-   "image": "palm_up.png",
-   "eyes_closed": "palm_up_eyes_closed.png",
+  "tilt_left": {
+   "eyes": {
+    "closed": "tilt_left_eyes_closed.png",
+    "left": "tilt_left_eyes_left.png",
+    "right": "tilt_left_eyes_right.png",
+    "down": "tilt_left_eyes_down.png"
+   },
    "mouth": {
-    "x": 205,
+    "x": 214,
     "y": 179,
-    "width": 64,
-    "height": 63
+    "width": 55,
+    "height": 56
+   },
+   "mouths": {
+    "closed": "tilt_left_mouth_closed.png",
+    "half": "tilt_left_mouth_half.png",
+    "open": "tilt_left_mouth_open.png",
+    "i": "tilt_left_mouth_i.png",
+    "u": "tilt_left_mouth_u.png",
+    "o": "tilt_left_mouth_o.png"
    }
   },
-  "emphasis": {
-   "image": "emphasis.png",
-   "eyes_closed": "emphasis_eyes_closed.png",
+  "tilt_right": {
+   "eyes": {
+    "closed": "tilt_right_eyes_closed.png",
+    "left": "tilt_right_eyes_left.png",
+    "right": "tilt_right_eyes_right.png",
+    "down": "tilt_right_eyes_down.png"
+   },
    "mouth": {
-    "x": 205,
-    "y": 179,
+    "x": 196,
+    "y": 175,
+    "width": 78,
+    "height": 74
+   },
+   "mouths": {
+    "closed": "tilt_right_mouth_closed.png",
+    "half": "tilt_right_mouth_half.png",
+    "open": "tilt_right_mouth_open.png",
+    "i": "tilt_right_mouth_i.png",
+    "u": "tilt_right_mouth_u.png",
+    "o": "tilt_right_mouth_o.png"
+   }
+  },
+  "smile": {
+   "eyes": {
+    "closed": "smile_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 200,
+    "y": 173,
+    "width": 73,
+    "height": 71
+   },
+   "mouths": {
+    "closed": "smile_mouth_closed.png",
+    "half": "smile_mouth_half.png",
+    "open": "smile_mouth_open.png",
+    "i": "smile_mouth_i.png",
+    "u": "smile_mouth_u.png",
+    "o": "smile_mouth_o.png"
+   }
+  },
+  "think_tilt": {
+   "eyes": {
+    "closed": "think_tilt_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 163,
+    "y": 168,
+    "width": 154,
+    "height": 114
+   },
+   "mouths": {
+    "closed": "think_tilt_mouth_closed.png",
+    "half": "think_tilt_mouth_half.png",
+    "open": "think_tilt_mouth_open.png",
+    "i": "think_tilt_mouth_i.png",
+    "u": "think_tilt_mouth_u.png",
+    "o": "think_tilt_mouth_o.png"
+   }
+  },
+  "hand_chest_smile": {
+   "eyes": {
+    "closed": "hand_chest_smile_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 204,
+    "y": 172,
+    "width": 67,
+    "height": 65
+   },
+   "mouths": {
+    "closed": "hand_chest_smile_mouth_closed.png",
+    "half": "hand_chest_smile_mouth_half.png",
+    "open": "hand_chest_smile_mouth_open.png",
+    "i": "hand_chest_smile_mouth_i.png",
+    "u": "hand_chest_smile_mouth_u.png",
+    "o": "hand_chest_smile_mouth_o.png"
+   }
+  },
+  "palm_up_tilt": {
+   "eyes": {
+    "closed": "palm_up_tilt_eyes_closed.png",
+    "left": "palm_up_tilt_eyes_left.png",
+    "right": "palm_up_tilt_eyes_right.png",
+    "down": "palm_up_tilt_eyes_down.png"
+   },
+   "mouth": {
+    "x": 198,
+    "y": 178,
+    "width": 63,
+    "height": 62
+   },
+   "mouths": {
+    "closed": "palm_up_tilt_mouth_closed.png",
+    "half": "palm_up_tilt_mouth_half.png",
+    "open": "palm_up_tilt_mouth_open.png",
+    "i": "palm_up_tilt_mouth_i.png",
+    "u": "palm_up_tilt_mouth_u.png",
+    "o": "palm_up_tilt_mouth_o.png"
+   }
+  },
+  "emphasis_smile": {
+   "eyes": {
+    "closed": "emphasis_smile_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 173,
+    "y": 170,
+    "width": 125,
+    "height": 83
+   },
+   "mouths": {
+    "closed": "emphasis_smile_mouth_closed.png",
+    "half": "emphasis_smile_mouth_half.png",
+    "open": "emphasis_smile_mouth_open.png",
+    "i": "emphasis_smile_mouth_i.png",
+    "u": "emphasis_smile_mouth_u.png",
+    "o": "emphasis_smile_mouth_o.png"
+   }
+  },
+  "wave_smile": {
+   "eyes": {
+    "closed": "wave_smile_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 204,
+    "y": 178,
     "width": 64,
-    "height": 63
+    "height": 68
+   },
+   "mouths": {
+    "closed": "wave_smile_mouth_closed.png",
+    "half": "wave_smile_mouth_half.png",
+    "open": "wave_smile_mouth_open.png",
+    "i": "wave_smile_mouth_i.png",
+    "u": "wave_smile_mouth_u.png",
+    "o": "wave_smile_mouth_o.png"
+   }
+  },
+  "cheek_smile": {
+   "eyes": {
+    "closed": "cheek_smile_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 198,
+    "y": 178,
+    "width": 87,
+    "height": 75
+   },
+   "mouths": {
+    "closed": "cheek_smile_mouth_closed.png",
+    "half": "cheek_smile_mouth_half.png",
+    "open": "cheek_smile_mouth_open.png",
+    "i": "cheek_smile_mouth_i.png",
+    "u": "cheek_smile_mouth_u.png",
+    "o": "cheek_smile_mouth_o.png"
+   }
+  },
+  "look_away": {
+   "eyes": {
+    "closed": "look_away_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 239,
+    "y": 181,
+    "width": 55,
+    "height": 56
+   },
+   "mouths": {
+    "closed": "look_away_mouth_closed.png",
+    "half": "look_away_mouth_half.png",
+    "open": "look_away_mouth_open.png",
+    "i": "look_away_mouth_i.png",
+    "u": "look_away_mouth_u.png",
+    "o": "look_away_mouth_o.png"
+   }
+  },
+  "cross_arms_away": {
+   "eyes": {
+    "closed": "cross_arms_away_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 164,
+    "y": 178,
+    "width": 81,
+    "height": 76
+   },
+   "mouths": {
+    "closed": "cross_arms_away_mouth_closed.png",
+    "half": "cross_arms_away_mouth_half.png",
+    "open": "cross_arms_away_mouth_open.png",
+    "i": "cross_arms_away_mouth_i.png",
+    "u": "cross_arms_away_mouth_u.png",
+    "o": "cross_arms_away_mouth_o.png"
+   }
+  },
+  "cross_arms": {
+   "eyes": {
+    "closed": "cross_arms_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 206,
+    "y": 181,
+    "width": 61,
+    "height": 57
+   },
+   "mouths": {
+    "closed": "cross_arms_mouth_closed.png",
+    "half": "cross_arms_mouth_half.png",
+    "open": "cross_arms_mouth_open.png",
+    "i": "cross_arms_mouth_i.png",
+    "u": "cross_arms_mouth_u.png",
+    "o": "cross_arms_mouth_o.png"
+   }
+  },
+  "surprised": {
+   "eyes": {
+    "closed": "surprised_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 206,
+    "y": 172,
+    "width": 59,
+    "height": 69
+   },
+   "mouths": {
+    "closed": "surprised_mouth_closed.png",
+    "half": "surprised_mouth_half.png",
+    "open": "surprised_mouth_open.png",
+    "i": "surprised_mouth_i.png",
+    "u": "surprised_mouth_u.png",
+    "o": "surprised_mouth_o.png"
+   }
+  },
+  "troubled": {
+   "eyes": {
+    "closed": "troubled_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 195,
+    "y": 181,
+    "width": 102,
+    "height": 67
+   },
+   "mouths": {
+    "closed": "troubled_mouth_closed.png",
+    "half": "troubled_mouth_half.png",
+    "open": "troubled_mouth_open.png",
+    "i": "troubled_mouth_i.png",
+    "u": "troubled_mouth_u.png",
+    "o": "troubled_mouth_o.png"
+   }
+  },
+  "smile_tilt": {
+   "eyes": {
+    "closed": "smile_tilt_eyes_closed.png"
+   },
+   "mouth": {
+    "x": 163,
+    "y": 168,
+    "width": 154,
+    "height": 108
+   },
+   "mouths": {
+    "closed": "smile_tilt_mouth_closed.png",
+    "half": "smile_tilt_mouth_half.png",
+    "open": "smile_tilt_mouth_open.png",
+    "i": "smile_tilt_mouth_i.png",
+    "u": "smile_tilt_mouth_u.png",
+    "o": "smile_tilt_mouth_o.png"
    }
   }
  },
- "mouths": {
-  "closed": "mouth_closed.png",
-  "half": "mouth_half.png",
-  "open": "mouth_open.png"
- }
+ "poses": {
+  "neutral": {
+   "image": null,
+   "face": "neutral"
+  },
+  "nod": {
+   "image": "nod.png",
+   "face": "nod",
+   "in": "nod_in"
+  },
+  "nod_in": {
+   "image": "nod_in.png",
+   "face": null
+  },
+  "tilt_left": {
+   "image": "tilt_left.png",
+   "face": "tilt_left",
+   "in": "tilt_left_in"
+  },
+  "tilt_left_in": {
+   "image": "tilt_left_in.png",
+   "face": null
+  },
+  "tilt_right": {
+   "image": "tilt_right.png",
+   "face": "tilt_right",
+   "in": "tilt_right_in"
+  },
+  "tilt_right_in": {
+   "image": "tilt_right_in.png",
+   "face": null
+  },
+  "smile": {
+   "image": "smile.png",
+   "face": "smile",
+   "in": "smile_in"
+  },
+  "smile_in": {
+   "image": "smile_in.png",
+   "face": null
+  },
+  "think_tilt": {
+   "image": "think_tilt.png",
+   "face": "think_tilt",
+   "in": "think_tilt_in"
+  },
+  "think_tilt_in": {
+   "image": "think_tilt_in.png",
+   "face": null
+  },
+  "hand_chest_smile": {
+   "image": "hand_chest_smile.png",
+   "face": "hand_chest_smile",
+   "in": "hand_chest_smile_in"
+  },
+  "hand_chest_smile_in": {
+   "image": "hand_chest_smile_in.png",
+   "face": null
+  },
+  "palm_up_tilt": {
+   "image": "palm_up_tilt.png",
+   "face": "palm_up_tilt",
+   "in": "palm_up_tilt_in"
+  },
+  "palm_up_tilt_in": {
+   "image": "palm_up_tilt_in.png",
+   "face": null
+  },
+  "emphasis_smile": {
+   "image": "emphasis_smile.png",
+   "face": "emphasis_smile",
+   "in": "emphasis_smile_in"
+  },
+  "emphasis_smile_in": {
+   "image": "emphasis_smile_in.png",
+   "face": null
+  },
+  "wave_smile": {
+   "image": "wave_smile.png",
+   "face": "wave_smile",
+   "in": "wave_smile_in"
+  },
+  "wave_smile_in": {
+   "image": "wave_smile_in.png",
+   "face": null
+  },
+  "cheek_smile": {
+   "image": "cheek_smile.png",
+   "face": "cheek_smile",
+   "in": "cheek_smile_in"
+  },
+  "cheek_smile_in": {
+   "image": "cheek_smile_in.png",
+   "face": null
+  },
+  "look_away": {
+   "image": "look_away.png",
+   "face": "look_away",
+   "in": "look_away_in"
+  },
+  "look_away_in": {
+   "image": "look_away_in.png",
+   "face": null
+  },
+  "cross_arms_away": {
+   "image": "cross_arms_away.png",
+   "face": "cross_arms_away",
+   "in": "cross_arms_away_in"
+  },
+  "cross_arms_away_in": {
+   "image": "cross_arms_away_in.png",
+   "face": null
+  },
+  "cross_arms": {
+   "image": "cross_arms.png",
+   "face": "cross_arms",
+   "in": "cross_arms_in"
+  },
+  "cross_arms_in": {
+   "image": "cross_arms_in.png",
+   "face": null
+  },
+  "surprised": {
+   "image": "surprised.png",
+   "face": "surprised",
+   "in": "surprised_in"
+  },
+  "surprised_in": {
+   "image": "surprised_in.png",
+   "face": null
+  },
+  "troubled": {
+   "image": "troubled.png",
+   "face": "troubled",
+   "in": "troubled_in"
+  },
+  "troubled_in": {
+   "image": "troubled_in.png",
+   "face": null
+  },
+  "smile_tilt": {
+   "image": "smile_tilt.png",
+   "face": "smile_tilt",
+   "in": "smile_tilt_in"
+  },
+  "smile_tilt_in": {
+   "image": "smile_tilt_in.png",
+   "face": null
+  },
+  "deny": {
+   "image": "deny.png",
+   "face": "neutral",
+   "in": "deny_in",
+   "b": "deny_b"
+  },
+  "deny_in": {
+   "image": "deny_in.png",
+   "face": "neutral"
+  },
+  "deny_b": {
+   "image": "deny_b.png",
+   "face": "neutral"
+  },
+  "palm_up": {
+   "image": "palm_up.png",
+   "face": "neutral",
+   "in": "palm_up_in",
+   "b": "palm_up_b"
+  },
+  "palm_up_in": {
+   "image": "palm_up_in.png",
+   "face": "neutral"
+  },
+  "palm_up_b": {
+   "image": "palm_up_b.png",
+   "face": "neutral"
+  },
+  "emphasis": {
+   "image": "emphasis.png",
+   "face": "neutral",
+   "in": "emphasis_in",
+   "b": "emphasis_b"
+  },
+  "emphasis_in": {
+   "image": "emphasis_in.png",
+   "face": "neutral"
+  },
+  "emphasis_b": {
+   "image": "emphasis_b.png",
+   "face": "neutral"
+  },
+  "wave": {
+   "image": "wave.png",
+   "face": "neutral",
+   "in": "wave_in",
+   "b": "wave_b"
+  },
+  "wave_in": {
+   "image": "wave_in.png",
+   "face": "neutral"
+  },
+  "wave_b": {
+   "image": "wave_b.png",
+   "face": "neutral"
+  },
+  "hand_chest": {
+   "image": "hand_chest.png",
+   "face": "neutral",
+   "in": "hand_chest_in",
+   "b": "hand_chest_b"
+  },
+  "hand_chest_in": {
+   "image": "hand_chest_in.png",
+   "face": "neutral"
+  },
+  "hand_chest_b": {
+   "image": "hand_chest_b.png",
+   "face": "neutral"
+  },
+  "shrug": {
+   "image": "shrug.png",
+   "face": "neutral",
+   "in": "shrug_in",
+   "b": "shrug_b"
+  },
+  "shrug_in": {
+   "image": "shrug_in.png",
+   "face": "neutral"
+  },
+  "shrug_b": {
+   "image": "shrug_b.png",
+   "face": "neutral"
+  },
+  "think": {
+   "image": "think.png",
+   "face": "neutral",
+   "in": "think_in",
+   "b": "think_b"
+  },
+  "think_in": {
+   "image": "think_in.png",
+   "face": "neutral"
+  },
+  "think_b": {
+   "image": "think_b.png",
+   "face": "neutral"
+  },
+  "fist": {
+   "image": "fist.png",
+   "face": "neutral",
+   "in": "fist_in",
+   "b": "fist_b"
+  },
+  "fist_in": {
+   "image": "fist_in.png",
+   "face": "neutral"
+  },
+  "fist_b": {
+   "image": "fist_b.png",
+   "face": "neutral"
+  },
+  "thanks": {
+   "image": "thanks.png",
+   "face": "neutral",
+   "in": "thanks_in",
+   "b": "thanks_b"
+  },
+  "thanks_in": {
+   "image": "thanks_in.png",
+   "face": "neutral"
+  },
+  "thanks_b": {
+   "image": "thanks_b.png",
+   "face": "neutral"
+  }
+ },
+ "tags": {
+  "deny": [
+   "deny"
+  ],
+  "palm_up": [
+   "palm_up",
+   "palm_up_tilt"
+  ],
+  "emphasis": [
+   "emphasis",
+   "emphasis_smile"
+  ],
+  "wave": [
+   "wave",
+   "wave_smile"
+  ],
+  "hand_chest": [
+   "hand_chest",
+   "hand_chest_smile"
+  ],
+  "shrug": [
+   "shrug"
+  ],
+  "think": [
+   "think",
+   "think_tilt"
+  ],
+  "fist": [
+   "fist"
+  ],
+  "thanks": [
+   "thanks"
+  ],
+  "smile": [
+   "smile",
+   "smile_tilt",
+   "hand_chest_smile"
+  ],
+  "shy": [
+   "cheek_smile",
+   "look_away"
+  ],
+  "cross_arms": [
+   "cross_arms",
+   "cross_arms_away"
+  ],
+  "surprised": [
+   "surprised"
+  ],
+  "troubled": [
+   "troubled"
+  ]
+ },
+ "calm": [
+  "neutral",
+  "tilt_left",
+  "tilt_right",
+  "nod",
+  "hand_chest",
+  "palm_up_tilt"
+ ]
 }

@@ -39,10 +39,11 @@ enabled = true
 manifest = "avatar/rose/manifest.json"
 
 # チャット画面の「定型文」ボタン。LLMを通さず、この文をそのまま読み上げる。
-# [deny]・[palm_up]・[emphasis] を文の直前に書くと、その身ぶりを付ける（1つの文章で最大2個）。
+# [deny] などのタグ（avatar/rose/videos/keyframes.json）を文の直前に書くと、その身ぶりを付ける（1つの文章で最大2個）。
+# 身ぶりの動きは約2〜3秒かかるので、2個付けるときは間を20文字ほど空ける（近すぎると後の身ぶりが出ないことがある）。
 [[avatar.presets]]
 label = "あいさつ"
-text = "こんばんは、ロゼよ。今日もゆっくりしていってね。"
+text = "[wave]こんばんは、ロゼよ。今日もちゃんと来てくれたのね。[smile]ゆっくりしていってね、ずっと待ってたんだから。"
 
 [[avatar.presets]]
 label = "否定"
@@ -58,4 +59,24 @@ text = "いい？[emphasis]大事なのは、毎日少しずつ続けること�
 
 [[avatar.presets]]
 label = "身ぶり2つ"
-text = "[deny]そんなことないわ。[palm_up]ほら、ちゃんと見てみなさいよ。わたしの言ったとおりでしょ？"
+text = "[deny]そんなことないわ、あなたの勘違いよ。[palm_up]ほら、ちゃんと見てみなさいよ。わたしの言ったとおりでしょ？"
+
+[[avatar.presets]]
+label = "考える"
+text = "[think]うーん、そうね……ちょっとだけ考えさせて。[shrug]正直、わたしにもよくわからないわ。困ったものね。"
+
+[[avatar.presets]]
+label = "意気込み"
+text = "[hand_chest]わたしに任せなさい、準備はもうばっちりよ。[fist]見てなさい、今日の配信は絶対にうまくいくんだから！"
+
+[[avatar.presets]]
+label = "お礼"
+text = "[thanks]今日もわたしの配信に来てくれて、本当にありがとう。[smile]べ、別にうれしくなんてないけど、また来なさいよね。"
+
+[[avatar.presets]]
+label = "ツンデレ"
+text = "[cross_arms]ふん、別にあなたのことなんて待ってたわけじゃないわ。[shy]……でも、来てくれたのは、ちょっとだけうれしいけど。"
+
+[[avatar.presets]]
+label = "驚き"
+text = "[surprised]えっ、うそでしょ、もうこんな時間なの？[troubled]どうしよう、まだ何も準備してないわ。困ったわね。"
