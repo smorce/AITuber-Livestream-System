@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthShapes,mouthMixAt,gestureLead,eyesAt,timelineAt,poseTimeline,videoPlan,videoAt,videoLead,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthShapes,mouthMixAt,MOUTH_LEAD,gestureLead,eyesAt,timelineAt,poseTimeline,videoPlan,videoAt,videoLead,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
 
  function loadImage(url){
@@ -119,11 +119,11 @@
    const speech=item.speech,playing=speech&&Number.isFinite(position)&&position<speech.duration;
    if(item.character.video){
      const shown=speech?videoAt(speech.plan,position+speech.lead):{clip:item.character.video.rest,time:0,hold:true,rate:1};
-     const mouth=playing?mouthMixAt(speech.shapes,position):{mouth:'closed',previous:'closed',mix:1};
+     const mouth=playing?mouthMixAt(speech.shapes,position+MOUTH_LEAD):{mouth:'closed',previous:'closed',mix:1};
      return {...shown,mouth:mouth.mouth,previousMouth:mouth.previous,mouthMix:mouth.mix};
    }
    const pose=playing?timelineAt(speech.timeline,position):{name:'neutral',previous:'neutral',mix:1};
-   const mouth=playing?mouthMixAt(speech.shapes,position):{mouth:'closed',previous:'closed',mix:1};
+   const mouth=playing?mouthMixAt(speech.shapes,position+MOUTH_LEAD):{mouth:'closed',previous:'closed',mix:1};
    const eyes=eyesAt(now),gaze=playing?gazeAt(speech.gaze,position):'camera',c=item.character;
    const motion=playing?bodyMotion(now,position,speech.duration):{scale:1,angle:0};
    return {pose:pose.name,previous:pose.previous,mix:pose.mix,...motion,mouth:mouth.mouth,previousMouth:mouth.previous,mouthMix:mouth.mix,gaze,

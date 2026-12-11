@@ -69,9 +69,14 @@ test('口の形が変わるときは MOUTH_FADE 秒だけ前の口と重ねる',
  const {mouthMixAt,MOUTH_FADE,SHAPE_RATE}=require('../web/avatar-core.js');
  const shapes=['closed','a','a','i'];
  assert.ok(MOUTH_FADE>0&&MOUTH_FADE<1/SHAPE_RATE);
- assert.deepEqual(mouthMixAt(shapes,1/24+MOUTH_FADE+.001),{mouth:'a',previous:'a',mix:1});
- const m=mouthMixAt(shapes,1/24+MOUTH_FADE/2);
+ assert.deepEqual(mouthMixAt(shapes,1/SHAPE_RATE+MOUTH_FADE+.001),{mouth:'a',previous:'a',mix:1});
+ const m=mouthMixAt(shapes,1/SHAPE_RATE+MOUTH_FADE/2);
  assert.equal(m.mouth,'a');assert.equal(m.previous,'closed');assert.ok(m.mix>0&&m.mix<1);
- assert.deepEqual(mouthMixAt(shapes,2/24+.001),{mouth:'a',previous:'a',mix:1});// 同じ形が続くところは重ねない
+ assert.deepEqual(mouthMixAt(shapes,2/SHAPE_RATE+.001),{mouth:'a',previous:'a',mix:1});// 同じ形が続くところは重ねない
  assert.deepEqual(mouthMixAt(shapes,-1),{mouth:'closed',previous:'closed',mix:1});
+});
+
+test('口は音より1コマ（1/24秒）早く出す（画面の表示は音より少し遅れて届くため。音が先に聞こえると、ずれが目立つ）',()=>{
+ const {MOUTH_LEAD,SHAPE_RATE}=require('../web/avatar-core.js');
+ assert.equal(MOUTH_LEAD,1/SHAPE_RATE);
 });

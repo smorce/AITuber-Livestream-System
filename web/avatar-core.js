@@ -69,29 +69,95 @@
    }
    return best;
  }
- // 1コマだけの形（無音を含む）は前の形で埋める（先頭は次の形）。
+ // 1コマだけの母音は隣の母音で埋める（前を優先。先頭は次）。閉じた口と半分の口は1コマでも残す（パクパクの切れ目）。
+ const SHUT=new Set(['closed','half']);
  function smoothShapes(shapes){
    const out=shapes.slice();
    for(let i=0;i<out.length;i++){
-     const single=(i===0||out[i-1]!==out[i])&&(i+1>=out.length||out[i+1]!==out[i]);
-     if(single&&out.length>1)out[i]=i===0?out[1]:out[i-1];
+     if(SHUT.has(out[i]))continue;
+     const prev=i>0?out[i-1]:null,next=i+1<out.length?shapes[i+1]:null;
+     if(prev===out[i]||next===out[i])continue;
+     const fill=prev&&!SHUT.has(prev)?prev:next&&!SHUT.has(next)?next:null;
+     if(fill)out[i]=fill;
+   }
+   return out;
+ }
+ // 1コマごとの口の開き（open・half・closed）。
+ // 閉じる：無音、近く（前後 MOUTH_PEAK_SPAN コマ）の山より MOUTH_DIP dB 以上静か、前後のコマより MOUTH_SHUT dB 以上低い深い谷。
+ // 半分：前後のコマより MOUTH_VALLEY dB 以上低い浅い谷（実際の話し方でも、音の間で口は閉じきらない）。
+ // 声が続いても開きっぱなしにしない：MOUTH_OPEN_MAX コマを超えて開くときは、2コマ目より後で
+ // MOUTH_OPEN_MAX コマ目までのうち、いちばん声の小さいコマ（音の切れ目）を半分にする（音と口のリズムを合わせる）。
+ // 2コマ以上開いた口が閉じるときは、その前の1コマを半分にして、ゆっくり閉じて見せる。
+ const MOUTH_DIP=25,MOUTH_SHUT=12,MOUTH_VALLEY=5,MOUTH_OPEN_MAX=4,MOUTH_PEAK_SPAN=6;
+ function mouthOpenings(db,threshold){
+   const state=db.map((d,i)=>{
+     const peak=Math.max(...db.slice(Math.max(0,i-MOUTH_PEAK_SPAN),i+MOUTH_PEAK_SPAN+1));
+     const depth=i>0&&i+1<db.length?Math.min(db[i-1],db[i+1])-d:0;
+     if(d<threshold||d<peak-MOUTH_DIP||depth>=MOUTH_SHUT)return 'closed';
+     return depth>=MOUTH_VALLEY?'half':'open';
+   });
+   for(let i=0;i<state.length;){
+     if(state[i]!=='open'){i++;continue;}
+     let j=i;while(j<state.length&&state[j]==='open')j++;
+     for(let a=i;j-a>MOUTH_OPEN_MAX;){
+       let quiet=-1;
+       for(let k=a+2;k<=Math.min(j-2,a+MOUTH_OPEN_MAX);k++)if(quiet<0||db[k]<db[quiet])quiet=k;
+       state[quiet]='half';a=quiet+1;
+     }
+     i=j;
+   }
+   for(let i=2;i<state.length;i++)if(state[i]==='closed'&&state[i-1]==='open'&&state[i-2]==='open')state[i-1]='half';
+   return state;
+ }
+ // 小さい口（い・え・う）は開き方が小さく、細かく開け閉めすると震えて見える。
+ // 小さい口の後の半分は、その小さい口のままにする。小さい口に挟まれた1コマだけの閉じは、前後の小さい口がどちらも2コマ以上続くときだけ残す。
+ // 小さい口どうしの形の切り替えは、3コマ以上続くときだけにする。
+ // 1コマだけ開く口は、後ろの閉じた口が2コマ以上続くなら2コマに伸ばす（一瞬だけ開く口も震えに見える）。
+ const SMALL_MOUTHS=new Set(['i','e','u']);
+ function settleSmallMouths(shapes){
+   const out=shapes.slice();
+   for(let i=1;i<out.length;i++){
+     const prev=out[i-1];
+     if(!SMALL_MOUTHS.has(prev))continue;
+     if(out[i]==='half'){out[i]=prev;continue;}
+     if(out[i]!=='closed'||!SMALL_MOUTHS.has(shapes[i+1]))continue;
+     // 1コマだけの閉じは、前後の小さい口がどちらも2コマ以上続くときだけ残す。
+     const left=i>=2&&out[i-2]===prev,right=SMALL_MOUTHS.has(shapes[i+2])||shapes[i+2]==='half';
+     if(!(left&&right))out[i]=prev;
+   }
+   // 小さい口どうしの切り替えは、新しい形が3コマ以上続くときだけ。
+   for(let i=1;i<out.length;i++){
+     if(!SMALL_MOUTHS.has(out[i])||!SMALL_MOUTHS.has(out[i-1])||out[i]===out[i-1])continue;
+     let j=i;while(j<out.length&&out[j]===out[i])j++;
+     if(j-i<3)out.fill(out[i-1],i,j);
+   }
+   for(let i=1;i+2<out.length;i++){
+     if(SHUT.has(out[i])||out[i-1]===out[i]||out[i+1]!=='closed'||out[i+2]!=='closed')continue;
+     out[i+1]=out[i];i++;
    }
    return out;
  }
  function mouthShapes(channels,sampleRate,threshold=THRESHOLDS.half){
-   const length=channels[0]?.length||0,mono=new Float32Array(length),shapes=[];
+   const length=channels[0]?.length||0,mono=new Float32Array(length),db=[];
    for(const data of channels)for(let i=0;i<length;i++)mono[i]+=data[i]/channels.length;
-   const span=Math.round(sampleRate*.04);
-   for(let i=0;i*sampleRate/SHAPE_RATE<length;i++){
-     const start=Math.round(i*sampleRate/SHAPE_RATE),segment=mono.subarray(start,Math.min(length,start+span));
-     let sum=0;for(const v of segment)sum+=v*v;
-     const db=segment.length?10*Math.log10(sum/segment.length):-Infinity;
-     shapes.push(db>=threshold&&segment.length>=span/2?vowelOf(segment,sampleRate):'closed');
+   const frame=sampleRate/SHAPE_RATE,span=Math.round(sampleRate*.04);
+   for(let i=0;i*frame<length;i++){
+     const start=Math.round(i*frame),end=Math.min(length,Math.round((i+1)*frame));
+     let sum=0;for(let j=start;j<end;j++)sum+=mono[j]*mono[j];
+     db.push(end>start&&sum>0?10*Math.log10(sum/(end-start)):-Infinity);
    }
-   return smoothShapes(shapes);
+   // 開いたコマの母音は、コマの真ん中 40ms で判定する。
+   const shapes=mouthOpenings(db,threshold).map((state,i)=>{
+     if(state!=='open')return state;
+     const start=Math.max(0,Math.round((i+.5)*frame-span/2)),segment=mono.subarray(start,Math.min(length,start+span));
+     return segment.length>=span/2?vowelOf(segment,sampleRate):'closed';
+   });
+   return settleSmallMouths(smoothShapes(shapes));
  }
  // 口の形が変わったコマの始めの MOUTH_FADE 秒は、前の口と重ねる（絵の差し替えで口が跳ばないように）。
- const MOUTH_FADE=.03;
+ const MOUTH_FADE=.015;
+ // 口は音より MOUTH_LEAD 秒早く出す。画面の表示は音より少し（1〜2フレーム）遅れて届き、音が先に聞こえるずれは目立つため。
+ const MOUTH_LEAD=1/SHAPE_RATE;
  function mouthMixAt(shapes,position){
    const mouth=shapeAt(shapes,position);
    if(!(position>=0))return {mouth,previous:mouth,mix:1};
@@ -394,7 +460,7 @@
    const s=segments.find(s=>t<s.end)||segments[segments.length-1],rate=s.rate??1;
    return {clip:s.clip,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
  }
- const api={videoRoute,videoPlan,videoAt,videoLead,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthShapes,smoothShapes,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={videoRoute,videoPlan,videoAt,videoLead,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,MOUTH_LEAD,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
