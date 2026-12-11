@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["numpy", "pillow"]
 # ///
-"""キーフレームと中割のコマから、再生に使う遷移動画と keyframes.json を作る。
+"""キーフレームと中割のコマから、再生に使う遷移動画と clip_table.json を作る。
 
 - キーフレーム: `00. 待機.png`, `01. 身ぶり_wave：手を振る.jpeg` … 番号 00 が待機（ホーム）。
   「身ぶり_」の後ろがタグ、「：」の後ろがキーフレーム名になる。
@@ -98,14 +98,14 @@ def convert(source, out, names, size=480, fps=FPS, threshold=STILL, jobs=1):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='キーフレームと中割から遷移動画と keyframes.json を作る')
+    parser = argparse.ArgumentParser(description='キーフレームと中割から遷移動画と clip_table.json を作る')
     parser.add_argument('--keyframes', default='動画生成の指示書/キーフレーム')
     parser.add_argument('--inbetweens', default='動画生成の指示書/中割')
     parser.add_argument('--out', default='avatar/rose/videos')
     parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
     out = Path(args.out)
-    table_path = out / 'keyframes.json'
+    table_path = out / 'clip_table.json'
     mouths = json.loads(table_path.read_text(encoding='utf-8')).get('mouths', {}) if table_path.exists() else {}
     names, table = keyframe_table(args.keyframes, mouths)
     out.mkdir(parents=True, exist_ok=True)

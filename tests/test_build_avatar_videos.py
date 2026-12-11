@@ -13,7 +13,7 @@ def test_name_gives_start_and_end_keyframes():
 
 
 def test_build_lists_clips_with_mouth_tracks_and_reuses_up_to_date_tracks(tmp_path):
-    (tmp_path / 'keyframes.json').write_text(json.dumps({
+    (tmp_path / 'clip_table.json').write_text(json.dumps({
         'home': '正面', 'keyframes': {'正面': [], '強調': ['emphasis']}, 'mouths': {'closed': '口/closed.png'}},
         ensure_ascii=False), encoding='utf-8')
     (tmp_path / '正面→強調.mp4').write_bytes(b'')
@@ -37,7 +37,7 @@ def test_build_lists_clips_with_mouth_tracks_and_reuses_up_to_date_tracks(tmp_pa
 
 
 def test_build_warns_about_keyframes_missing_from_the_table(tmp_path):
-    (tmp_path / 'keyframes.json').write_text(json.dumps({'home': '正面', 'keyframes': {'正面': []}}), encoding='utf-8')
+    (tmp_path / 'clip_table.json').write_text(json.dumps({'home': '正面', 'keyframes': {'正面': []}}), encoding='utf-8')
     (tmp_path / '正面→感謝.mp4').write_bytes(b'')
     _, warnings = bv.build(tmp_path, lambda v: {'fps': 24.0, 'frames': [[0, 0, 0, 1]]})
     assert any('感謝' in w for w in warnings)

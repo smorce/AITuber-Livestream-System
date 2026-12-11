@@ -1,0 +1,57 @@
+{
+ "home": "待機",
+ "keyframes": {
+  "待機": [],
+  "手を振る": [
+   "wave"
+  ],
+  "否定": [
+   "deny"
+  ],
+  "説明": [
+   "palm_up"
+  ],
+  "強調": [
+   "emphasis"
+  ],
+  "胸に手": [
+   "hand_chest"
+  ],
+  "お手上げ": [
+   "shrug"
+  ],
+  "考える": [
+   "think"
+  ],
+  "意気込み": [
+   "fist"
+  ],
+  "お礼": [
+   "thanks"
+  ],
+  "腕組み": [
+   "cross_arms"
+  ],
+  "照れ": [
+   "shy"
+  ],
+  "驚き": [
+   "surprised"
+  ],
+  "困り顔": [
+   "troubled"
+  ],
+  "笑顔": [
+   "smile"
+  ]
+ },
+ "mouths": {
+  "closed": "口/closed.png",
+  "half": "口/i.png",
+  "a": "口/a.png",
+  "i": "口/i.png",
+  "u": "口/u.png",
+  "e": "口/e.png",
+  "o": "口/o.png"
+ }
+}

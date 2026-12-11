@@ -6,7 +6,7 @@
 
 フォルダーに置くもの:
 - `開始→終了.mp4`（同じ組を複数置くときは `開始→終了_2.mp4` のように _ 以降を付ける）
-- `keyframes.json`: {"home": 正面のキーフレーム名, "keyframes": {キーフレーム名: [タグ, ...]}, "mouths": {口の形: 絵}}
+- `clip_table.json`: {"home": 正面のキーフレーム名, "keyframes": {キーフレーム名: [タグ, ...]}, "mouths": {口の形: 絵}}
 
 各動画の口の位置は tools/mouth_track.py で求め、`<動画名>.track.json` に保存して使い回す（動画より新しければ求め直さない）。
 """
@@ -52,14 +52,14 @@ def track_of(video, analyze):
 
 def build(folder, analyze):
     folder = Path(folder)
-    table = json.loads((folder / 'keyframes.json').read_text(encoding='utf-8'))
+    table = json.loads((folder / 'clip_table.json').read_text(encoding='utf-8'))
     known = table['keyframes']
     clips, warnings = [], []
     for video in sorted(folder.glob('*.mp4')):
         start, end = parse_name(video.name)
         for name in (start, end):
             if name not in known:
-                warnings.append(f'{video.name}: キーフレーム「{name}」が keyframes.json にありません')
+                warnings.append(f'{video.name}: キーフレーム「{name}」が clip_table.json にありません')
         track = track_of(video, analyze)
         clips.append({'file': video.name, 'from': start, 'to': end, 'duration': round(len(track['frames']) / track['fps'], 4),
                       'fps': track['fps'], 'frames': track['frames']})
