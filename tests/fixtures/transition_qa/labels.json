@@ -1,0 +1,1311 @@
+[
+ {
+  "id": 1,
+  "source": "fist_B",
+  "frame": 5,
+  "x": 325,
+  "y": 365,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 2,
+  "source": "fist_B",
+  "frame": 5,
+  "x": 323,
+  "y": 376,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 3,
+  "source": "fist_B",
+  "frame": 5,
+  "x": 381,
+  "y": 393,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 4,
+  "source": "fist_B",
+  "frame": 7,
+  "x": 324,
+  "y": 337,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 5,
+  "source": "fist_B",
+  "frame": 9,
+  "x": 352,
+  "y": 275,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 6,
+  "source": "fist_B",
+  "frame": 11,
+  "x": 326,
+  "y": 266,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng",
+  "known": "見落とし: 肩の線が約1.4pxだけずれる（整数の探索では1px扱い）"
+ },
+ {
+  "id": 7,
+  "source": "fist_B",
+  "frame": 11,
+  "x": 319,
+  "y": 325,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng",
+  "known": "見落とし: 薄いしわの線が継ぎ目で薄れる"
+ },
+ {
+  "id": 8,
+  "source": "fist_B",
+  "frame": 11,
+  "x": 334,
+  "y": 266,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 9,
+  "source": "fist_B",
+  "frame": 13,
+  "x": 322,
+  "y": 265,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 10,
+  "source": "fist_B",
+  "frame": 15,
+  "x": 318,
+  "y": 324,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 11,
+  "source": "fist_B",
+  "frame": 15,
+  "x": 309,
+  "y": 261,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 12,
+  "source": "fist_B",
+  "frame": 19,
+  "x": 272,
+  "y": 226,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 13,
+  "source": "fist_B",
+  "frame": 21,
+  "x": 308,
+  "y": 260,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 14,
+  "source": "fist_B",
+  "frame": 23,
+  "x": 267,
+  "y": 219,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 15,
+  "source": "fist_B",
+  "frame": 23,
+  "x": 253,
+  "y": 235,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 16,
+  "source": "fist_B",
+  "frame": 23,
+  "x": 222,
+  "y": 267,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 17,
+  "source": "fist_B",
+  "frame": 27,
+  "x": 243,
+  "y": 253,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 18,
+  "source": "fist_B",
+  "frame": 27,
+  "x": 234,
+  "y": 255,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 19,
+  "source": "fist_B",
+  "frame": 27,
+  "x": 234,
+  "y": 278,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 20,
+  "source": "fist_B",
+  "frame": 29,
+  "x": 280,
+  "y": 465,
+  "at": [
+   24,
+   33
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 21,
+  "source": "fist_B",
+  "frame": 31,
+  "x": 280,
+  "y": 465,
+  "at": [
+   24,
+   33
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 22,
+  "source": "fist_B",
+  "frame": 33,
+  "x": 280,
+  "y": 465,
+  "at": [
+   24,
+   33
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 23,
+  "source": "fist_B",
+  "frame": 35,
+  "x": 280,
+  "y": 465,
+  "at": [
+   24,
+   33
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 24,
+  "source": "fist_B",
+  "frame": 37,
+  "x": 280,
+  "y": 465,
+  "at": [
+   24,
+   33
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 25,
+  "source": "fist_B",
+  "frame": 37,
+  "x": 258,
+  "y": 222,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 26,
+  "source": "fist_B",
+  "frame": 39,
+  "x": 280,
+  "y": 465,
+  "at": [
+   24,
+   33
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 27,
+  "source": "fist_B",
+  "frame": 39,
+  "x": 280,
+  "y": 190,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng",
+  "known": "見落とし: 髪の毛先が継ぎ目でぼける"
+ },
+ {
+  "id": 28,
+  "source": "fist_B",
+  "frame": 39,
+  "x": 395,
+  "y": 214,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 29,
+  "source": "fist_B",
+  "frame": 39,
+  "x": 267,
+  "y": 219,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 30,
+  "source": "fist_B",
+  "frame": 41,
+  "x": 282,
+  "y": 464,
+  "at": [
+   24,
+   32
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 31,
+  "source": "fist_B",
+  "frame": 43,
+  "x": 259,
+  "y": 221,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 32,
+  "source": "fist_B",
+  "frame": 43,
+  "x": 269,
+  "y": 220,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 33,
+  "source": "fist_B",
+  "frame": 45,
+  "x": 271,
+  "y": 465,
+  "at": [
+   24,
+   33
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 34,
+  "source": "fist_B",
+  "frame": 45,
+  "x": 260,
+  "y": 220,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 35,
+  "source": "fist_B",
+  "frame": 45,
+  "x": 269,
+  "y": 220,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 36,
+  "source": "fist_B",
+  "frame": 47,
+  "x": 260,
+  "y": 221,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 1,
+  "source": "fist_B_report1",
+  "frame": 5,
+  "x": 382,
+  "y": 391,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 2,
+  "source": "fist_B_report1",
+  "frame": 5,
+  "x": 328,
+  "y": 365,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok",
+  "known": "誤検出: 暗いしわで、線が途切れたように見える（切れの誤検出）"
+ },
+ {
+  "id": 3,
+  "source": "fist_B_report1",
+  "frame": 5,
+  "x": 328,
+  "y": 333,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 4,
+  "source": "fist_B_report1",
+  "frame": 5,
+  "x": 330,
+  "y": 359,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 5,
+  "source": "fist_B_report1",
+  "frame": 5,
+  "x": 328,
+  "y": 341,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 6,
+  "source": "fist_B_report1",
+  "frame": 7,
+  "x": 324,
+  "y": 340,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 7,
+  "source": "fist_B_report1",
+  "frame": 7,
+  "x": 327,
+  "y": 328,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 8,
+  "source": "fist_B_report1",
+  "frame": 7,
+  "x": 368,
+  "y": 295,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 9,
+  "source": "fist_B_report1",
+  "frame": 7,
+  "x": 322,
+  "y": 284,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 10,
+  "source": "fist_B_report1",
+  "frame": 7,
+  "x": 379,
+  "y": 289,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 11,
+  "source": "fist_B_report1",
+  "frame": 7,
+  "x": 319,
+  "y": 312,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 12,
+  "source": "fist_B_report1",
+  "frame": 7,
+  "x": 378,
+  "y": 296,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 13,
+  "source": "fist_B_report1",
+  "frame": 9,
+  "x": 349,
+  "y": 276,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 14,
+  "source": "fist_B_report1",
+  "frame": 9,
+  "x": 325,
+  "y": 322,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 15,
+  "source": "fist_B_report1",
+  "frame": 9,
+  "x": 320,
+  "y": 313,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 16,
+  "source": "fist_B_report1",
+  "frame": 9,
+  "x": 314,
+  "y": 303,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 17,
+  "source": "fist_B_report1",
+  "frame": 9,
+  "x": 317,
+  "y": 308,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 18,
+  "source": "fist_B_report1",
+  "frame": 11,
+  "x": 333,
+  "y": 266,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 19,
+  "source": "fist_B_report1",
+  "frame": 11,
+  "x": 339,
+  "y": 268,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 20,
+  "source": "fist_B_report1",
+  "frame": 11,
+  "x": 321,
+  "y": 315,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 21,
+  "source": "fist_B_report1",
+  "frame": 11,
+  "x": 318,
+  "y": 310,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 22,
+  "source": "fist_B_report1",
+  "frame": 11,
+  "x": 314,
+  "y": 304,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 23,
+  "source": "fist_B_report1",
+  "frame": 13,
+  "x": 316,
+  "y": 309,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 24,
+  "source": "fist_B_report1",
+  "frame": 13,
+  "x": 326,
+  "y": 266,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 25,
+  "source": "fist_B_report1",
+  "frame": 13,
+  "x": 314,
+  "y": 266,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 26,
+  "source": "fist_B_report1",
+  "frame": 13,
+  "x": 320,
+  "y": 315,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 27,
+  "source": "fist_B_report1",
+  "frame": 13,
+  "x": 314,
+  "y": 303,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 28,
+  "source": "fist_B_report1",
+  "frame": 15,
+  "x": 320,
+  "y": 262,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 29,
+  "source": "fist_B_report1",
+  "frame": 15,
+  "x": 311,
+  "y": 262,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 30,
+  "source": "fist_B_report1",
+  "frame": 15,
+  "x": 318,
+  "y": 311,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 31,
+  "source": "fist_B_report1",
+  "frame": 15,
+  "x": 312,
+  "y": 300,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 32,
+  "source": "fist_B_report1",
+  "frame": 15,
+  "x": 303,
+  "y": 262,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 33,
+  "source": "fist_B_report1",
+  "frame": 15,
+  "x": 318,
+  "y": 324,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 34,
+  "source": "fist_B_report1",
+  "frame": 15,
+  "x": 320,
+  "y": 318,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 35,
+  "source": "fist_B_report1",
+  "frame": 17,
+  "x": 302,
+  "y": 256,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 36,
+  "source": "fist_B_report1",
+  "frame": 17,
+  "x": 296,
+  "y": 258,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 37,
+  "source": "fist_B_report1",
+  "frame": 17,
+  "x": 313,
+  "y": 306,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 38,
+  "source": "fist_B_report1",
+  "frame": 17,
+  "x": 311,
+  "y": 299,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 39,
+  "source": "fist_B_report1",
+  "frame": 17,
+  "x": 291,
+  "y": 255,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 40,
+  "source": "fist_B_report1",
+  "frame": 19,
+  "x": 308,
+  "y": 250,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 41,
+  "source": "fist_B_report1",
+  "frame": 19,
+  "x": 311,
+  "y": 302,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 42,
+  "source": "fist_B_report1",
+  "frame": 19,
+  "x": 312,
+  "y": 309,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 43,
+  "source": "fist_B_report1",
+  "frame": 19,
+  "x": 310,
+  "y": 315,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 44,
+  "source": "fist_B_report1",
+  "frame": 19,
+  "x": 291,
+  "y": 257,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 45,
+  "source": "fist_B_report1",
+  "frame": 19,
+  "x": 273,
+  "y": 238,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 46,
+  "source": "fist_B_report1",
+  "frame": 19,
+  "x": 279,
+  "y": 250,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 47,
+  "source": "fist_B_report1",
+  "frame": 19,
+  "x": 282,
+  "y": 255,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 48,
+  "source": "fist_B_report1",
+  "frame": 21,
+  "x": 314,
+  "y": 260,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 49,
+  "source": "fist_B_report1",
+  "frame": 21,
+  "x": 301,
+  "y": 261,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 50,
+  "source": "fist_B_report1",
+  "frame": 21,
+  "x": 308,
+  "y": 262,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 51,
+  "source": "fist_B_report1",
+  "frame": 21,
+  "x": 313,
+  "y": 356,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 52,
+  "source": "fist_B_report1",
+  "frame": 23,
+  "x": 264,
+  "y": 232,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok",
+  "known": "誤検出: 襟の内側。2px ずれと出るが見た目は同じ"
+ },
+ {
+  "id": 53,
+  "source": "fist_B_report1",
+  "frame": 23,
+  "x": 319,
+  "y": 355,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok",
+  "known": "誤検出: 無地の赤。2px ずれと出るが見た目は同じ"
+ },
+ {
+  "id": 54,
+  "source": "fist_B_report1",
+  "frame": 25,
+  "x": 308,
+  "y": 251,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 55,
+  "source": "fist_B_report1",
+  "frame": 25,
+  "x": 317,
+  "y": 365,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 56,
+  "source": "fist_B_report1",
+  "frame": 25,
+  "x": 314,
+  "y": 356,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 57,
+  "source": "fist_B_report1",
+  "frame": 27,
+  "x": 303,
+  "y": 361,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 58,
+  "source": "fist_B_report1",
+  "frame": 27,
+  "x": 306,
+  "y": 366,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 59,
+  "source": "fist_B_report1",
+  "frame": 29,
+  "x": 302,
+  "y": 362,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok",
+  "known": "誤検出: 無地の赤の陰影"
+ },
+ {
+  "id": 60,
+  "source": "fist_B_report1",
+  "frame": 29,
+  "x": 306,
+  "y": 366,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok",
+  "known": "誤検出: 無地の赤の陰影"
+ },
+ {
+  "id": 61,
+  "source": "fist_B_report1",
+  "frame": 29,
+  "x": 276,
+  "y": 249,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 62,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 292,
+  "y": 259,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 63,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 299,
+  "y": 363,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok",
+  "known": "誤検出: 無地の赤の陰影"
+ },
+ {
+  "id": 64,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 303,
+  "y": 367,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok",
+  "known": "誤検出: 無地の赤の陰影"
+ },
+ {
+  "id": 65,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 305,
+  "y": 470,
+  "at": [
+   24,
+   38
+  ],
+  "expect": "ng"
+ },
+ {
+  "id": 66,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 340,
+  "y": 176,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok",
+  "known": "誤検出: 髪の毛先。見た目は同じ"
+ },
+ {
+  "id": 67,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 348,
+  "y": 176,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok",
+  "known": "誤検出: 髪の毛先。見た目は同じ"
+ },
+ {
+  "id": 68,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 279,
+  "y": 458,
+  "at": [
+   24,
+   26
+  ],
+  "expect": "ok",
+  "known": "誤検出: 帯の上の赤の陰影"
+ },
+ {
+  "id": 69,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 285,
+  "y": 255,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 70,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 278,
+  "y": 446,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ },
+ {
+  "id": 71,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 306,
+  "y": 477,
+  "at": [
+   24,
+   45
+  ],
+  "expect": "small"
+ },
+ {
+  "id": 72,
+  "source": "fist_B_report1",
+  "frame": 31,
+  "x": 297,
+  "y": 444,
+  "at": [
+   24,
+   24
+  ],
+  "expect": "ok"
+ }
+]

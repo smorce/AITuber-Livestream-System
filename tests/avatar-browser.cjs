@@ -68,8 +68,9 @@ test('静止画アバター：身ぶりが音声より先に出て、口が音�
    assert.ok(at(.55,.95).every(s=>s.mouth==='closed'));
    assert.ok(at(1.05,1.45).every(vowel));
    assert.ok(at(1.55,1.95).every(vowel));
-   // 姿勢は次の切り替えまで続く：否定は最初のまとまりの間、文中の説明は anchor 1.0 の0.2秒前（0.8秒）から話し終わり近くまで
-   assert.ok(at(.05,.75).every(s=>s.pose==='deny'));
+   // 姿勢は次の切り替えまで続く：否定は最初のまとまりの間（説明の中割の1コマ前に否定の中割へ）、文中の説明は anchor 1.0 の0.2秒前（0.8秒）から話し終わり近くまで
+   assert.ok(at(.05,.6).every(s=>s.pose==='deny'));
+   assert.ok(at(.65,.8).some(s=>s.pose==='deny_in'),'否定から説明へ、否定の中割を通っていない');
    assert.ok(at(.8,.9).some(s=>s.pose==='palm_up_in'),'説明の動き始めのコマがない');
    assert.ok(at(.95,1.75).every(s=>s.pose==='palm_up'));
    // 待機動画との切り替えは重ねながら移る：入るときは薄い状態から、戻るときは音声の後で薄くなっていく

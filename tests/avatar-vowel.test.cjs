@@ -53,10 +53,10 @@ test('再生位置から口の形を引く。範囲外と負の位置は閉じ�
  assert.equal(shapeAt(shapes,1),'closed');
 });
 
-test('呼吸：4秒周期で、下端を中心に1〜1.003倍に大きさを変える（端に隙間が出ないよう1倍未満にしない。1000段階に丸める）',()=>{
+test('呼吸：4秒周期で、下端を中心に1〜1.006倍に大きさを変える（端に隙間が出ないよう1倍未満にしない。1000段階に丸める）',()=>{
  const {breathAt}=require('../web/avatar-core.js');
  assert.equal(breathAt(0),1);
- assert.equal(breathAt(2),1.003);
+ assert.equal(breathAt(2),1.006);
  assert.equal(breathAt(4),1);
  for(let t=0;t<4;t+=.1)assert.ok(breathAt(t)>=1);
 });

@@ -434,3 +434,15 @@ def test_preset_without_avatar_queues_plain_text(monkeypatch):
         assert client.post('/api/presets/0').status_code == 200
         (_, _, text), = queued
         assert text == '違うわよ。大事なのはここ。'
+
+
+def test_avatar_gestures_come_from_keyframes_when_videos_are_set(tmp_path, monkeypatch):
+    (tmp_path / 'videos').mkdir()
+    (tmp_path / 'manifest.json').write_text(json.dumps({'tags': {'deny': ['deny']}, 'videos': 'videos/videos.json'}), encoding='utf-8')
+    (tmp_path / 'videos/videos.json').write_text(json.dumps(
+        {'home': '正面', 'keyframes': {'正面': [], '強調': ['emphasis'], '胸に手': ['hand_chest', 'emphasis']}}), encoding='utf-8')
+    monkeypatch.setattr(server, 'ROOT', tmp_path)
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': True, 'manifest': 'manifest.json'})
+    assert server.avatar_gestures() == ['emphasis', 'hand_chest']
+    (tmp_path / 'videos/videos.json').unlink()
+    assert server.avatar_gestures() == ['deny']

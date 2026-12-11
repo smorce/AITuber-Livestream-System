@@ -11,11 +11,15 @@
   "height": 480
  },
  "background": "background.png",
+ "videos": "videos/videos.json",
  "faces": {
   "neutral": {
    "eyes": {
     "closed": "neutral_eyes_closed.png",
-    "half": "neutral_eyes_half.png"
+    "half": "neutral_eyes_half.png",
+    "left": "neutral_eyes_left.png",
+    "right": "neutral_eyes_right.png",
+    "down": "neutral_eyes_down.png"
    },
    "mouth": {
     "x": 205,
@@ -34,7 +38,10 @@
   },
   "nod": {
    "eyes": {
-    "closed": "nod_eyes_closed.png"
+    "closed": "nod_eyes_closed.png",
+    "left": "nod_eyes_left.png",
+    "right": "nod_eyes_right.png",
+    "down": "nod_eyes_down.png"
    },
    "mouth": {
     "x": 205,
@@ -53,7 +60,10 @@
   },
   "tilt_left": {
    "eyes": {
-    "closed": "tilt_left_eyes_closed.png"
+    "closed": "tilt_left_eyes_closed.png",
+    "left": "tilt_left_eyes_left.png",
+    "right": "tilt_left_eyes_right.png",
+    "down": "tilt_left_eyes_down.png"
    },
    "mouth": {
     "x": 214,
@@ -72,7 +82,10 @@
   },
   "tilt_right": {
    "eyes": {
-    "closed": "tilt_right_eyes_closed.png"
+    "closed": "tilt_right_eyes_closed.png",
+    "left": "tilt_right_eyes_left.png",
+    "right": "tilt_right_eyes_right.png",
+    "down": "tilt_right_eyes_down.png"
    },
    "mouth": {
     "x": 196,
@@ -148,7 +161,10 @@
   },
   "palm_up_tilt": {
    "eyes": {
-    "closed": "palm_up_tilt_eyes_closed.png"
+    "closed": "palm_up_tilt_eyes_closed.png",
+    "left": "palm_up_tilt_eyes_left.png",
+    "right": "palm_up_tilt_eyes_right.png",
+    "down": "palm_up_tilt_eyes_down.png"
    },
    "mouth": {
     "x": 198,
@@ -344,67 +360,147 @@
   },
   "nod": {
    "image": "nod.png",
-   "face": "nod"
+   "face": "nod",
+   "in": "nod_in"
+  },
+  "nod_in": {
+   "image": "nod_in.png",
+   "face": null
   },
   "tilt_left": {
    "image": "tilt_left.png",
-   "face": "tilt_left"
+   "face": "tilt_left",
+   "in": "tilt_left_in"
+  },
+  "tilt_left_in": {
+   "image": "tilt_left_in.png",
+   "face": null
   },
   "tilt_right": {
    "image": "tilt_right.png",
-   "face": "tilt_right"
+   "face": "tilt_right",
+   "in": "tilt_right_in"
+  },
+  "tilt_right_in": {
+   "image": "tilt_right_in.png",
+   "face": null
   },
   "smile": {
    "image": "smile.png",
-   "face": "smile"
+   "face": "smile",
+   "in": "smile_in"
+  },
+  "smile_in": {
+   "image": "smile_in.png",
+   "face": null
   },
   "think_tilt": {
    "image": "think_tilt.png",
-   "face": "think_tilt"
+   "face": "think_tilt",
+   "in": "think_tilt_in"
+  },
+  "think_tilt_in": {
+   "image": "think_tilt_in.png",
+   "face": null
   },
   "hand_chest_smile": {
    "image": "hand_chest_smile.png",
-   "face": "hand_chest_smile"
+   "face": "hand_chest_smile",
+   "in": "hand_chest_smile_in"
+  },
+  "hand_chest_smile_in": {
+   "image": "hand_chest_smile_in.png",
+   "face": null
   },
   "palm_up_tilt": {
    "image": "palm_up_tilt.png",
-   "face": "palm_up_tilt"
+   "face": "palm_up_tilt",
+   "in": "palm_up_tilt_in"
+  },
+  "palm_up_tilt_in": {
+   "image": "palm_up_tilt_in.png",
+   "face": null
   },
   "emphasis_smile": {
    "image": "emphasis_smile.png",
-   "face": "emphasis_smile"
+   "face": "emphasis_smile",
+   "in": "emphasis_smile_in"
+  },
+  "emphasis_smile_in": {
+   "image": "emphasis_smile_in.png",
+   "face": null
   },
   "wave_smile": {
    "image": "wave_smile.png",
-   "face": "wave_smile"
+   "face": "wave_smile",
+   "in": "wave_smile_in"
+  },
+  "wave_smile_in": {
+   "image": "wave_smile_in.png",
+   "face": null
   },
   "cheek_smile": {
    "image": "cheek_smile.png",
-   "face": "cheek_smile"
+   "face": "cheek_smile",
+   "in": "cheek_smile_in"
+  },
+  "cheek_smile_in": {
+   "image": "cheek_smile_in.png",
+   "face": null
   },
   "look_away": {
    "image": "look_away.png",
-   "face": "look_away"
+   "face": "look_away",
+   "in": "look_away_in"
+  },
+  "look_away_in": {
+   "image": "look_away_in.png",
+   "face": null
   },
   "cross_arms_away": {
    "image": "cross_arms_away.png",
-   "face": "cross_arms_away"
+   "face": "cross_arms_away",
+   "in": "cross_arms_away_in"
+  },
+  "cross_arms_away_in": {
+   "image": "cross_arms_away_in.png",
+   "face": null
   },
   "cross_arms": {
    "image": "cross_arms.png",
-   "face": "cross_arms"
+   "face": "cross_arms",
+   "in": "cross_arms_in"
+  },
+  "cross_arms_in": {
+   "image": "cross_arms_in.png",
+   "face": null
   },
   "surprised": {
    "image": "surprised.png",
-   "face": "surprised"
+   "face": "surprised",
+   "in": "surprised_in"
+  },
+  "surprised_in": {
+   "image": "surprised_in.png",
+   "face": null
   },
   "troubled": {
    "image": "troubled.png",
-   "face": "troubled"
+   "face": "troubled",
+   "in": "troubled_in"
+  },
+  "troubled_in": {
+   "image": "troubled_in.png",
+   "face": null
   },
   "smile_tilt": {
    "image": "smile_tilt.png",
-   "face": "smile_tilt"
+   "face": "smile_tilt",
+   "in": "smile_tilt_in"
+  },
+  "smile_tilt_in": {
+   "image": "smile_tilt_in.png",
+   "face": null
   },
   "deny": {
    "image": "deny.png",

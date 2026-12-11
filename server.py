@@ -40,11 +40,21 @@ def avatar_config():
 
 
 def avatar_gestures():
-    """素材一覧に登録された身ぶり（通常姿勢以外）。素材一覧が無ければ空。"""
+    """素材一覧に登録された身ぶり（通常姿勢以外）。素材一覧が無ければ空。
+
+    キーフレーム動画の一覧があれば、キーフレームに付いたタグを使う（読めなければ静止画の身ぶり）。
+    """
     try:
-        manifest = json.loads((ROOT / avatar_config()['manifest']).read_text(encoding='utf-8'))
+        path = ROOT / avatar_config()['manifest']
+        manifest = json.loads(path.read_text(encoding='utf-8'))
     except (KeyError, OSError, ValueError):
         return []
+    if manifest.get('videos'):
+        try:
+            graph = json.loads((path.parent / manifest['videos']).read_text(encoding='utf-8'))
+            return list(dict.fromkeys(tag for tags in graph['keyframes'].values() for tag in tags))
+        except (KeyError, OSError, ValueError):
+            pass
     return list(manifest.get('tags', {}))
 
 
@@ -629,7 +639,7 @@ PUBLIC = {'web/index.html', 'web/soulx-review.html', 'web/playback-core.js', 'we
           'web/avatar-core.js', 'web/avatar-player.js', TV}
 PUBLIC.update(p.name for p in ROOT.iterdir() if p.suffix.lower() in ('.mp4', '.png'))
 PUBLIC.update(p.relative_to(ROOT).as_posix() for p in (ROOT / 'avatar').rglob('*')
-              if p.suffix.lower() in ('.png', '.json') and p.is_file())
+              if p.suffix.lower() in ('.png', '.json', '.mp4') and p.is_file())
 
 
 @app.get('/')

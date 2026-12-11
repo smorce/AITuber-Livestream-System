@@ -90,6 +90,15 @@
    }
    return smoothShapes(shapes);
  }
+ // 口の形が変わったコマの始めの MOUTH_FADE 秒は、前の口と重ねる（絵の差し替えで口が跳ばないように）。
+ const MOUTH_FADE=.03;
+ function mouthMixAt(shapes,position){
+   const mouth=shapeAt(shapes,position);
+   if(!(position>=0))return {mouth,previous:mouth,mix:1};
+   const i=Math.floor(position*SHAPE_RATE),previous=i>0?shapes[i-1]||'closed':'closed';
+   const mix=ease((position-i/SHAPE_RATE)/MOUTH_FADE);
+   return previous===mouth||mix>=1?{mouth,previous:mouth,mix:1}:{mouth,previous,mix};
+ }
  function shapeAt(shapes,position){
    if(!(position>=0))return 'closed';
    return shapes[Math.floor(position*SHAPE_RATE)]||'closed';
@@ -125,12 +134,17 @@
 
  // 絵の切り替え予定（timeline）は {name, start} の並び。先頭は start が -Infinity。
  // nameがnullの腕は「身ぶりなし」。前後の絵は LAYER_FADE 秒かけて重ねる。
- const LAYER_FADE=.08;
+ const LAYER_FADE=.15;
+ // 重ね合わせの進み方：始めと終わりをゆっくりにする（smoothstep）。
+ function ease(x){
+   x=Math.min(1,Math.max(0,x));
+   return x*x*(3-2*x);
+ }
  function timelineAt(timeline,position){
    let i=0;
    while(i+1<timeline.length&&timeline[i+1].start<=position)i++;
    const entry=timeline[i];
-   const mix=i===0?1:Math.min(1,(position-entry.start)/LAYER_FADE);
+   const mix=i===0?1:ease((position-entry.start)/LAYER_FADE);
    return {name:entry.name,previous:mix<1?timeline[i-1].name:entry.name,mix};
  }
  // 同じ時刻の項目は後のものを残し、同じ名前が続く項目はまとめる。
@@ -160,7 +174,7 @@
  // poses[名前]={in:動き始めのコマ, b:保持中の小さな変化のコマ}、tags[タグ]=候補の姿勢、calm=タグのない区切りの候補。
  // タグの姿勢は対象語の GESTURE_LEAD 秒前に動き始めのコマから入る。区切りの直前（CUE_MERGE 秒以内）のタグは区切りを置き換える。
  // 話し終わりは音声の終わりまでに正面（neutral）へ戻る。seedで発話ごとに選び方を変える。
- const IN_SECONDS=.12,PHRASE_LEAD=.15,CUE_MERGE=.5,HOLD_SWITCH=1.2,END_LEAD=.05;
+ const IN_SECONDS=LAYER_FADE,PHRASE_LEAD=.15,CUE_MERGE=.5,HOLD_SWITCH=1.2,END_LEAD=.05;
  function poseTimeline(levels,duration,{poses,tags={},calm=['neutral'],cues=[],seed=0}){
    const all=phrases(levels);
    if(!all.length)return [{name:'neutral',start:-Infinity}];
@@ -190,6 +204,9 @@
        name=options[(seed+7*index++)%options.length];
      }
      let start=p.t;
+     // 中割のある姿勢から離れるときは、その中割を1コマ前に挟む（次の姿勢の中割へつなぐ）。
+     const away=poses[current]?.in;
+     if(name!==current&&away&&poses[away])entries.push({name:away,start:start-IN_SECONDS});
      const enter=poses[name].in;
      if(enter&&poses[enter]&&name!==current){entries.push({name:enter,start});start+=IN_SECONDS;}
      entries.push({name,start});
@@ -202,10 +219,53 @@
    return tidy(entries);
  }
 
+ // 目線：話し始めの GAZE_START 秒と終わりの GAZE_END 秒はカメラを見る。話の区切り（GAZE_PAUSE 秒以上の無音）では
+ // 区切りの間だけ目線を外し、長く話している間は GAZE_EVERY 秒ほどおきに短く外す。seedで発話ごとに向きと間隔を変える。
+ const GAZE_START=1,GAZE_END=.5,GAZE_PAUSE=.4,GAZE_EVERY=[3,6],GAZE_DIRS=['down','left','down','right'];
+ function random(seed,i){
+   const x=Math.sin(seed*12.9898+i*78.233)*43758.5453;
+   return x-Math.floor(x);
+ }
+ function gazeTimeline(levels,duration,seed=0){
+   const out=[],talk=phrases(levels),last=duration-GAZE_END;
+   let k=0;
+   const add=(start,end)=>{
+     end=Math.min(end,start+1,last);
+     if(start>=GAZE_START&&end-start>=.3)out.push({dir:GAZE_DIRS[(seed+k++)%GAZE_DIRS.length],start,end});
+   };
+   talk.forEach((p,i)=>{
+     // 区切りの間：無音に入ってすぐ外し、次の声の少し前に戻す
+     const next=talk[i+1];
+     if(next&&next.start-p.end>=GAZE_PAUSE)add(p.end+.05,next.start-.1);
+     // 長いまとまりの途中
+     let t=Math.max(p.start,GAZE_START)+GAZE_EVERY[0]+random(seed,i)*(GAZE_EVERY[1]-GAZE_EVERY[0]);
+     for(let j=0;t+.5<Math.min(p.end,last);j++){
+       const len=.4+random(seed,100+i*10+j)*.4;
+       add(t,t+len);
+       t+=len+GAZE_EVERY[0]+random(seed,200+i*10+j)*(GAZE_EVERY[1]-GAZE_EVERY[0]);
+     }
+   });
+   return out.sort((a,b)=>a.start-b.start);
+ }
+ function gazeAt(gaze,position){
+   return gaze.find(g=>g.start<=position&&position<g.end)?.dir??'camera';
+ }
+
  // 呼吸：絵全体を下端を中心に少しだけ拡大する倍率（1倍未満にすると端に隙間が出る）。描き直しを減らすため1000段階に丸める。
- const BREATH_PERIOD=4,BREATH_DEPTH=.003;
+ const BREATH_PERIOD=4,BREATH_DEPTH=.006;
  function breathAt(t){
    return Math.round((1+BREATH_DEPTH*(1-Math.cos(2*Math.PI*t/BREATH_PERIOD))/2)*1000)/1000;
+ }
+
+ // 体の揺れ：下端の中央を中心にわずかに傾ける（度）。呼吸と周期をずらし、くり返しに見えにくくする。
+ const SWAY_PERIOD=7.3,SWAY_DEGREES=.8,MOTION_IN=.8,MOTION_OUT=.6;
+ // 呼吸と揺れの大きさ。話し始めから MOTION_IN 秒で大きくし、話し終わりの MOTION_OUT 秒前までに止める
+ // （待機動画と切り替わる瞬間は動画と同じ絵にする）。
+ function bodyMotion(now,position,duration){
+   const amount=Math.max(0,Math.min(1,position/MOTION_IN,(duration-MOTION_OUT-position)/MOTION_OUT));
+   if(!(amount>0))return {scale:1,angle:0};
+   return {scale:Math.round((1+(breathAt(now)-1)*amount)*1000)/1000,
+     angle:Math.round(SWAY_DEGREES*Math.sin(2*Math.PI*now/SWAY_PERIOD)*amount*100)/100};
  }
 
  // 待機動画との切り替えで、アバターをどれだけ重ねるか（0は動画だけ、1はアバターだけ）。fadeがなければ1。
@@ -215,7 +275,126 @@
    const t=Math.min(1,Math.max(0,(now-fade.start)/FADE_SECONDS));
    return fade.direction==='in'?t:1-t;
  }
- const api={breathAt,mouthLevels,mouthAt,vowelOf,mouthShapes,smoothShapes,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ // 動画に重ねる口の位置（tools/mouth_track.py の frames[i]=[x,y,角度,倍率]）。コマの間はつなぐ。
+ function mouthPoseAt(track,time){
+   const frames=track.frames,f=Math.min(frames.length-1,Math.max(0,time*track.fps));
+   const i=Math.floor(f),t=f-i,a=frames[i],b=frames[Math.min(frames.length-1,i+1)];
+   const mix=k=>a[k]+(b[k]-a[k])*t;
+   return {x:mix(0),y:mix(1),angle:mix(2),scale:mix(3)};
+ }
+ // 口の絵（幅w・高さh、中心が口の位置）を置く Canvas の setTransform の値。座標は画素の中心が整数。
+ function mouthMatrix(pose,w,h){
+   const r=pose.angle*Math.PI/180,c=Math.cos(r)*pose.scale,s=Math.sin(r)*pose.scale;
+   const x=pose.x+.5,y=pose.y+.5;
+   return [c,s,0-s,c,x-c*w/2+s*h/2,y-s*w/2-c*h/2];
+ }
+ // ---- キーフレーム動画 ----
+ // clips[i]={from,to,duration}：キーフレーム from から to へ動く動画。
+ // from から to へ、合計時間が最短の動画の並び（番号）。同じなら[]、行けなければnull。
+ // 乗り継ぐと途中で関係のない姿勢を通るので、乗り継ぐたびに VIDEO_HOP 秒を足して比べ、直通を選びやすくする。
+ function videoRoute(clips,from,to){
+   if(from===to)return [];
+   const best=new Map([[from,{time:0,route:[]}]]),done=new Set();
+   for(;;){
+     let at=null;
+     for(const [key,v] of best)if(!done.has(key)&&(at===null||v.time<best.get(at).time))at=key;
+     if(at===null)return null;
+     if(at===to)return best.get(at).route;
+     done.add(at);
+     clips.forEach((c,i)=>{
+       if(c.from!==at||c.to===at)return;
+       const time=best.get(at).time+c.duration+(best.get(at).route.length?VIDEO_HOP:0);
+       if(!best.has(c.to)||time<best.get(c.to).time)best.set(c.to,{time,route:[...best.get(at).route,i]});
+     });
+   }
+ }
+ const VIDEO_HOP=1.5;
+ // タグはその後の言葉（次のタグまで）に付くので、次のタグ（なければ話し終わり）の VIDEO_SETTLE 秒前までに
+ // 着けば出す。言葉の間が短くても、VIDEO_LATE 秒までの遅れは許す。
+ const VIDEO_LATE=1;
+ const lateFor=(sorted,i,duration)=>Math.max(VIDEO_LATE,(i+1<sorted.length?sorted[i+1].anchor:duration)-VIDEO_SETTLE-sorted[i].anchor);
+ // 間に合わない動きは、動画をこの倍率まで速めて流す（これより速いと動きが不自然に見える）。
+ const VIDEO_RATE_MAX=1.4;
+ // 最初の身ぶりが間に合わないときに、話し始めを遅らせる上限（秒）。返答が遅れて見えないよう短くする。
+ const VIDEO_LEAD_MAX=1;
+ // 着いた身ぶりを、次へ動き出す前に少なくともこの秒数は見せる（着いてすぐ戻ると身ぶりに見えない）。
+ const VIDEO_SETTLE=.5;
+ const routeLength=(clips,route)=>route.reduce((sum,i)=>sum+clips[i].duration,0);
+ // キーフレーム at から、タグ gesture のキーフレームへの最短の動画の並び。行けなければnull。
+ function videoRouteToTag(graph,at,gesture){
+   const routes=Object.entries(graph.keyframes).filter(([,tags])=>tags.includes(gesture))
+     .map(([name])=>videoRoute(graph.clips,at,name)).filter(Boolean);
+   return routes.length?routes.reduce((a,b)=>routeLength(graph.clips,b)<routeLength(graph.clips,a)?b:a):null;
+ }
+ // 最初の身ぶりを言葉に間に合わせるため、話し始めを何秒遅らせるか。遅らせても速めても間に合わない身ぶりは
+ // 省かれるので、その次の身ぶりで決める。
+ function videoLead(graph,cues,duration){
+   const sorted=[...cues].sort((a,b)=>a.anchor-b.anchor);
+   for(const [i,cue] of sorted.entries()){
+     if((graph.keyframes[graph.home]||[]).includes(cue.gesture))continue;
+     const route=videoRouteToTag(graph,graph.home,cue.gesture);
+     if(!route)continue;
+     const length=routeLength(graph.clips,route);
+     if(length/VIDEO_RATE_MAX>cue.anchor+VIDEO_LEAD_MAX+lateFor(sorted,i,duration))continue;
+     return Math.min(VIDEO_LEAD_MAX,Math.max(0,length-cue.anchor));
+   }
+   return 0;
+ }
+ // 1回の発話で出す動画の予定。segments[i]={clip,start,end,offset,hold,rate}：start〜end の間、動画 clip を
+ // offset 秒の位置から rate 倍で流す（hold なら offset のコマで止める）。正面から始め、タグの言葉の時刻にその
+ // キーフレームへ着くよう動き出し、話し終わりに正面へ着くよう戻る。間に合わなければ動画を速め、それでも
+ // 間に合わない身ぶり（lateFor）は省く。着いたら VIDEO_SETTLE 秒は止まって見せる。待つ間は、今のキーフレームに戻る動画が収まれば流し、収まらなければ止める。
+ function videoPlan(graph,duration,cues){
+   const {clips,home,keyframes}=graph,length=route=>routeLength(clips,route);
+   const segments=[];
+   let t=0,at=home,last=null,loops=0;
+   const push=(clip,start,end,offset,hold,rate=1)=>{
+     if(end<=start)return;
+     const prev=segments[segments.length-1];
+     // 同じコマで止まり続けるなら、前の区間を延ばす。
+     if(hold&&prev?.hold&&prev.clip===clip&&prev.offset===offset&&prev.end===start)prev.end=end;
+     else segments.push({clip,start,end,offset,hold,rate});
+   };
+   // 止まるコマ：最後に流した動画の終わり。まだ何も流していなければ、ここから出る動画の始め。
+   const rest=()=>last!==null?[last,clips[last].duration]:[clips.findIndex(c=>c.from===at),0];
+   // arrive に着くための速さ（1〜VIDEO_RATE_MAX）。
+   const rateFor=(route,arrive)=>Math.min(VIDEO_RATE_MAX,Math.max(1,length(route)/Math.max(arrive-t,1e-9)));
+   function wait(until){
+     const own=clips.map((c,i)=>i).filter(i=>clips[i].from===at&&clips[i].to===at);
+     for(;;){
+       const fits=own.map((_,k)=>own[(loops+k)%own.length]).find(i=>clips[i].duration<=until-t+1e-9);
+       if(fits===undefined)break;
+       push(fits,t,t+clips[fits].duration,0,false);t+=clips[fits].duration;last=fits;loops++;
+     }
+     const [clip,offset]=rest();
+     push(clip,t,until,offset,true);t=Math.max(t,until);
+   }
+   function travel(route,arrive){
+     const rate=rateFor(route,arrive);
+     wait(Math.max(t,arrive-length(route)/rate));
+     for(const i of route){const d=clips[i].duration/rate;push(i,t,t+d,0,false,rate);t+=d;last=i;at=clips[i].to;}
+   }
+   const sorted=[...cues].sort((a,b)=>a.anchor-b.anchor);
+   for(const [i,cue] of sorted.entries()){
+     if((keyframes[at]||[]).includes(cue.gesture))continue;
+     const route=videoRouteToTag(graph,at,cue.gesture);
+     if(!route)continue;
+     const moving=length(route)/rateFor(route,cue.anchor);
+     if(Math.max(t,cue.anchor-moving)+moving>cue.anchor+lateFor(sorted,i,duration))continue;
+     travel(route,cue.anchor);
+     wait(t+VIDEO_SETTLE);
+   }
+   const back=videoRoute(clips,at,home);
+   if(back&&back.length)travel(back,duration);
+   if(t<duration)wait(duration);
+   return segments;
+ }
+ // 予定の時刻 t に出す動画と、その中の時刻・速さ。
+ function videoAt(segments,t){
+   const s=segments.find(s=>t<s.end)||segments[segments.length-1],rate=s.rate??1;
+   return {clip:s.clip,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
+ }
+ const api={videoRoute,videoPlan,videoAt,videoLead,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthShapes,smoothShapes,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

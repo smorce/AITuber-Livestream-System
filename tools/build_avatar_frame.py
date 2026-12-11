@@ -8,7 +8,7 @@
 
 - 背景は frame.png（待機動画の最後のフレーム）そのもの。通常の頭（neutral）は何も重ねない。
   切り替えの瞬間に、待機動画と同じ絵になる。
-- 部品は「姿勢」の1層。姿勢ごとに、frame に重ねる部品と、顔（目閉じ・半目・口3枚）を持つ。
+- 部品は「姿勢」の1層。姿勢ごとに、frame に重ねる部品と、顔（目閉じ・半目・目線・口）を持つ。
   身ぶりの姿勢（腕だけを変えた絵）は frame の顔をそのまま使う。頭や表情も変えた姿勢は自分の顔を持つ。
   頭を動かした絵は、frame 全体で位置を合わせ、変わった所（頭・髪・首・腕）をまとめて切り出す。
 - 口・目閉じ・身ぶりは、画像生成で frame を編集した画像から「変わった部分」だけを切り出し、
@@ -44,6 +44,7 @@ EYES = (170, 150, 310, 205)
 MOUTH = (200, 190, 280, 245)
 KEEP = (180, 140, 300, 250)         # 身ぶりの切り出しで除く顔の中心（目・鼻・口）
 WHOLE = (0, 0, 480, 480)
+GAZES = ('left', 'right', 'down')      # 目線をそらした目（画像の左・右・下）
 VOWEL_MOUTHS = ('i', 'u', 'o')       # 「あ」は open、「え」は half を使う
 DIFF = 38                           # これより色が違えば「変わった」とみなす（RGB差の合計をぼかした値）
 
@@ -204,7 +205,7 @@ def face_parts(raw, dest, name, base, report):
     prefix = '' if name == 'neutral' else name + '_'
     entry = {'eyes': {}}
     pad = 0 if name == 'neutral' else 20      # 頭を動かした絵は目・口の位置も少し動く
-    for state in ('closed', 'half'):
+    for state in ('closed', 'half', *GAZES):
         path = raw / f'{name}_eyes_{state}.png'
         if not path.exists():
             continue
@@ -268,6 +269,12 @@ def main(raw, dest):
             continue
         poses[name] = {'image': f'{name}.png', 'face': name}
         report[name + '_area'] = round(float(mask.mean()), 3)
+        # 中割（正面との中間の絵）。口を閉じ目を開けた絵だけを短い間出すので、顔は持たない。
+        if (raw / f'{name}_in.png').exists():
+            image, mask = faced_patch(frame, raw, name + '_in', report)
+            layer(image, mask).save(dest / f'{name}_in.png', optimize=True)
+            poses[name + '_in'] = {'image': f'{name}_in.png', 'face': None}
+            poses[name]['in'] = name + '_in'
 
     for name in GESTURES:
         if not (raw / f'{name}.png').exists():

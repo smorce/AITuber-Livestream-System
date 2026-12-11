@@ -197,7 +197,8 @@
      if(!generated&&!avatarSpeech&&left<=machine.lead)startAudio();
    }
    if(machine.phase==='playing'&&avatarSpeech){
-     if(avatarPosition()>=avatarSpeech.duration){
+     // キーフレーム動画では、話し終わっても待機へ戻る動きが残っていれば end まで待つ。
+     if(avatarPosition()>=(avatarSpeech.end??avatarSpeech.duration)){
        const id=machine.id;machine.audioEnded(id);send({type:'audio_ended',id,generation});finish();leaveAvatar();
      }
      return;
