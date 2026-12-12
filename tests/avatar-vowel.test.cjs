@@ -36,9 +36,6 @@ function shaped(parts){
  return {signal:Float32Array.from(out),rate};
 }
 const VOWEL=s=>['a','i','u','e','o'].includes(s);
-// 母音（開いた口）が続く長さの一覧。
-const runs=shapes=>shapes.map(s=>VOWEL(s)?'o':'.').join('').split('.').filter(Boolean).map(r=>r.length);
-
 test('口の形は1/24秒ごと。無音は閉じた口、声は母音の口',()=>{
  const {channels,rate}=fixture('a');
  const silence=new Float32Array(Math.round(rate*.25));
@@ -70,40 +67,28 @@ test('浅い谷（前後より5〜12dB低い）は閉じきらず、半分の口
  assert.equal(mouthShapes([signal],rate)[2],'half');
 });
 
-test('声が続いても開きっぱなしにしない：開くのは4コマまで、間は半分の口（1秒に5〜6回パクパク）',()=>{
+test('長く伸ばす「あ」は、声の続く間すぼめない',()=>{
  const {signal,rate}=shaped([[1,0]]);
  const shapes=mouthShapes([signal],rate);
- assert.ok(runs(shapes).every(n=>n>=1&&n<=4),shapes.join(','));
- assert.ok(!shapes.includes('closed'),shapes.join(','));
- let opens=0;shapes.forEach((s,i)=>{if(VOWEL(s)&&(i===0||!VOWEL(shapes[i-1])))opens++;});
- assert.ok(opens>=5&&opens<=6,`${opens}: ${shapes.join(',')}`);
+ assert.ok(shapes.every(s=>s==='a'),shapes.join(','));
 });
 
-test('開きっぱなしをすぼめる位置は、決まったコマではなく、その範囲でいちばん声の小さいコマ（音の切れ目）',()=>{
- const {signal,rate}=shaped([[3/24,0],[1/24,-3],[6/24,0]]);
- const shapes=mouthShapes([signal],rate);
- assert.equal(shapes[3],'half',shapes.join(','));
- assert.ok(shapes.slice(0,3).every(VOWEL),shapes.join(','));
+test('同じ母音の開き幅は声が弱まると小さくなり、一定音量では安定する',()=>{
+ const {mouthTrack,openingAt}=require('../web/avatar-core.js');
+ const rate=48000,signal=new Float32Array(rate);
+ for(let i=0;i<rate;i++)signal[i]=Math.sin(2*Math.PI*240*i/rate)*(i<rate/2?.2:.04);
+ const {openings}=mouthTrack([signal],rate);
+ const loud=openingAt(openings,.25),quiet=openingAt(openings,.75);
+ assert.ok(loud-quiet>.15);
+ assert.ok(Math.abs(openingAt(openings,.4)-loud)<.001);
+ assert.ok(openingAt(openings,.5)<loud&&openingAt(openings,.5)>quiet);
 });
 
-test('小さい口（い・え・う）は細かく開け閉めしない：半分ははさまず、1コマだけの閉じは前後の小さい口が2コマ以上のときだけ',()=>{
+test('小さい口の後の半開きだけを抑え、短い母音と無音の境界は保つ',()=>{
  const {settleSmallMouths}=require('../web/avatar-core.js');
  assert.deepEqual(settleSmallMouths(['e','e','half','closed']),['e','e','e','closed']);
- assert.deepEqual(settleSmallMouths(['u','u','half','u','u']),['u','u','u','u','u']);
- assert.deepEqual(settleSmallMouths(['i','i','i','half']),['i','i','i','i']);
- // 1コマだけの閉じは、前後の小さい口がどちらも2コマ以上続くときだけ残す
- assert.deepEqual(settleSmallMouths(['u','u','closed','e','e','e']),['u','u','closed','e','e','e']);
- assert.deepEqual(settleSmallMouths(['a','u','closed','e','e','e']),['a','u','u','e','e','e']);
- assert.deepEqual(settleSmallMouths(['u','u','closed','e','closed','closed']),['u','u','u','u','closed','closed']);
- assert.deepEqual(settleSmallMouths(['u','u','closed','closed','e','e']),['u','u','closed','closed','e','e']);
- // 1コマだけ開く口は、後ろの閉じた口が2コマ以上続くときは2コマに伸ばす（一瞬だけ開く口は震えに見える）
- assert.deepEqual(settleSmallMouths(['closed','u','closed','closed','closed']),['closed','u','u','closed','closed']);
- // 小さい口どうしの形の切り替えは、3コマ以上続くときだけ（う→え→う のような短い切り替えはまとめる）
- assert.deepEqual(settleSmallMouths(['u','u','e','e','u','u']),['u','u','u','u','u','u']);
- assert.deepEqual(settleSmallMouths(['u','u','e','e','e','closed']),['u','u','e','e','e','closed']);
- // 大きい口（あ・お）は今までどおり：半分をはさんでゆっくり閉じ、1コマの閉じでもパクパクする
- assert.deepEqual(settleSmallMouths(['a','a','half','closed','o','o','half','u']),['a','a','half','closed','o','o','half','u']);
- assert.deepEqual(settleSmallMouths(['a','a','closed','a','a']),['a','a','closed','a','a']);
+ const shapes=['closed','u','closed','closed','i','i','e','e','u','u'];
+ assert.deepEqual(settleSmallMouths(shapes),shapes);
 });
 
 test('1コマだけの母音は前の母音で埋める。閉じた口と半分の口は1コマでも残す',()=>{

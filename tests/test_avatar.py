@@ -3,7 +3,7 @@ import math
 import struct
 import wave
 
-from avatar_runtime import GestureTagFilter, voiced_onset, wav_duration, gesture_anchors
+from avatar_runtime import GestureTagFilter, voiced_onset, wav_duration, text_anchors
 
 GESTURES = {'deny', 'palm_up', 'emphasis'}
 
@@ -73,19 +73,6 @@ def test_wav_duration():
     assert abs(wav_duration(wav([(1.25, 0.1)])) - 1.25) < 1e-6
 
 
-def test_gesture_anchors_use_joined_offsets_and_first_voice():
-    segments = [
-        {'gesture': None, 'chunks': [wav([(0.1, 0), (0.9, 0.5)])]},
-        {'gesture': 'deny', 'chunks': [wav([(0.2, 0), (0.6, 0.5)]), wav([(0.5, 0.5)])]},
-        {'gesture': 'palm_up', 'chunks': [wav([(0.4, 0.5)])]},
-        {'gesture': 'emphasis', 'chunks': [wav([(0.3, 0)])]},  # 無音は時刻不明 → 省略
-    ]
-    anchors = gesture_anchors(segments)
-    assert [a['gesture'] for a in anchors] == ['deny', 'palm_up']
-    assert abs(anchors[0]['anchor'] - 1.2) <= 0.011
-    assert abs(anchors[1]['anchor'] - 2.3) <= 0.011
-
-
 def test_avatar_gestures_lists_manifest_tags(tmp_path, monkeypatch):
     import json
     import server
@@ -118,3 +105,16 @@ def test_instruction_is_appended_to_existing_system_prompt():
     assert merged[0] == {'role': 'system', 'content': 'ツンデレで話す。\n\n' + text}
     assert merged[1] == {'role': 'user', 'content': 'やあ'}
     assert with_instruction([{'role': 'user', 'content': 'やあ'}], text)[0] == {'role': 'system', 'content': text}
+
+
+def test_text_anchors_place_gestures_by_spoken_characters_within_the_voiced_span():
+    # 発話全体を読ませた声の中で、タグの位置を「タグより前の文字数 / 文字数」の割合で見積もる（句読点と空白は数えない）。
+    segments = [{'text': 'はい、', 'gesture': None}, {'text': 'ちがう。', 'gesture': 'deny'},
+                {'text': '……ほら！', 'gesture': 'palm_up'}, {'text': '', 'gesture': 'emphasis'}]
+    first = wav([(0.5, 0), (2.0, 0.5), (0.5, 0)])
+    second = wav([(0.2, 0), (1.0, 0.5)])
+    anchors = text_anchors(segments, [('はい、ちがう。', first), ('……ほら！', second)])
+    assert [a['gesture'] for a in anchors] == ['deny', 'palm_up']
+    assert abs(anchors[0]['anchor'] - (0.5 + 2.0 * 2 / 5)) <= 0.011
+    assert abs(anchors[1]['anchor'] - (3.0 + 0.2)) <= 0.011
+    assert text_anchors([{'text': 'あ', 'gesture': 'deny'}], [('あ', wav([(0.3, 0)]))]) == []  # 無音は時刻不明 → 省略

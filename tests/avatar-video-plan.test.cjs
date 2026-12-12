@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {videoRoute,videoPlan,videoAt,videoLead,VIDEO_LATE,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,VIDEO_HOP}=require('../web/avatar-core.js');
+const {videoRoute,videoPlan,videoAt,videoLead,videoPreseeks,videoSkipsIn,VIDEO_LATE,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,VIDEO_HOP,VIDEO_FIT_ENTRY,VIDEO_FIT_RETURN}=require('../web/avatar-core.js');
 
 // 動画は「開始のキーフレーム→終了のキーフレーム」。キーフレームごとに対応するタグを持つ。
 const clips=[
@@ -79,7 +79,7 @@ test('最初の身ぶりが間に合わない分だけ、話し始めを VIDEO_L
 
 test('行けないキーフレームのタグと、今いるキーフレームのタグは無視する',()=>{
  const plan=videoPlan(graph,3,[{gesture:'thanks',anchor:1}]);
- assert.deepEqual(brief(plan),[[0,0,3,0,true]]);
+ assert.deepEqual(brief(plan),[[4,0,4,0,false]]);
  const twice=videoPlan(graph,12,[{gesture:'emphasis',anchor:3},{gesture:'emphasis',anchor:5}]);
  assert.equal(twice.filter(s=>s.clip===0&&!s.hold).length,1);
 });
@@ -113,4 +113,67 @@ test('身ぶりに着いたら、待ち時間に収まらなくても、すぐ�
  // 身ぶりに戻る動画がなければ、これまでどおり VIDEO_SETTLE 秒止めて見せる
  const still=videoPlan(graph,14,[{gesture:'emphasis',anchor:2},{gesture:'hand_chest',anchor:2+VIDEO_SETTLE+3}]);
  assert.deepEqual(brief(still).slice(1,3),[[0,2,2+VIDEO_SETTLE,2,true],[1,2+VIDEO_SETTLE,2+VIDEO_SETTLE+3,0,false]]);
+});
+
+test('最後まで正面のまま（身ぶりなし）でも、正面に戻る動画を、収まらなくても流して固まらない',()=>{
+ assert.deepEqual(brief(videoPlan(graph,3,[])),[[4,0,4,0,false]]);
+ // 1本目が収まった後の残りも、止めずに続けて流す
+ assert.deepEqual(brief(videoPlan(graph,5,[])),[[4,0,4,0,false],[4,4,8,0,false]]);
+});
+
+// 使う範囲（in/out 秒）を測った動画。24fps のコマ数で書く。入りはコマ65まで、しゃべり待ち（長い方）はコマ11〜76。
+const f=n=>n/24;
+const fitClips=[
+ {from:'正面',to:'照',duration:f(71),fps:24,out:f(66)},
+ {from:'照',to:'照',duration:f(56),fps:24},
+ {from:'照',to:'照',duration:f(107),fps:24,in:f(11),out:f(77)},
+ {from:'照',to:'正面',duration:f(66),fps:24},
+ {from:'正面',to:'正面',duration:4,fps:24},
+];
+const fitGraph={home:'正面',keyframes:{'正面':[],'照':['shy'],'強調':['emphasis']},clips:[...fitClips,{from:'正面',to:'強調',duration:2,fps:24},{from:'強調',to:'正面',duration:2,fps:24}]};
+const untimed={...fitGraph,clips:fitGraph.clips.map(({in:_i,out:_o,...c})=>c)};
+const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,a+' != '+b);
+
+test('身ぶりが最初の1つだけで時間が合えば、入り・長いしゃべり待ち・戻りを止めずにつなぎ、戻りは話し終わりから流す',()=>{
+ const lead=videoLead(fitGraph,[{gesture:'shy',anchor:0}],4.16),duration=4.16+lead;
+ const plan=videoPlan(fitGraph,duration,[{gesture:'shy',anchor:lead}]);
+ assert.deepEqual(plan.map(s=>[s.clip,s.hold,s.offset]),[[0,false,0],[2,false,f(11)],[3,false,0]]);
+ const [entry,loop,back]=plan;
+ assert.ok(entry.rate>=VIDEO_FIT_ENTRY[0]&&entry.rate<=VIDEO_FIT_ENTRY[1]);
+ close(entry.start,0);close(entry.end,loop.start);close(loop.end,duration);close(back.start,duration);
+ // 入りは使う範囲の終わり（out）で着き、しゃべり待ちは in〜out をほぼ等速で流す
+ close(videoAt(plan,entry.end-1e-9).time,f(66));
+ close(videoAt(plan,loop.start).time,f(11));
+ close(videoAt(plan,loop.end-1e-9).time,f(77));
+ assert.ok(Math.abs(loop.rate-1)<.05,'loop rate '+loop.rate);
+ // 戻りは決まった速さで、最後のコマまで
+ assert.equal(back.rate,VIDEO_FIT_RETURN);
+ close(back.end,duration+f(66)/VIDEO_FIT_RETURN);
+ close(videoAt(plan,back.end+1).time,f(66));
+});
+
+test('時間が合わない・身ぶりが2つ以上・身ぶりが遅い・範囲を測っていないときは、これまでの予定のまま',()=>{
+ const same=(duration,cues)=>assert.deepEqual(videoPlan(fitGraph,duration,cues),videoPlan(untimed,duration,cues));
+ same(3,[{gesture:'shy',anchor:1}]);
+ same(9,[{gesture:'shy',anchor:1}]);
+ same(5.16,[{gesture:'shy',anchor:1},{gesture:'emphasis',anchor:4}]);
+ same(5.16,[{gesture:'shy',anchor:3}]);
+ same(5.16,[{gesture:'emphasis',anchor:1}]);
+ assert.ok(!videoPlan(untimed,5.16,[{gesture:'shy',anchor:1}]).some(s=>s.offset>0&&!s.hold));
+ // 話し始めの遅らせ方は変えない
+ assert.equal(videoLead(fitGraph,[{gesture:'shy',anchor:0}],4.16),videoLead(untimed,[{gesture:'shy',anchor:0}],4.16));
+});
+
+test('途中から流す動画は、前もってその位置へ合わせておく。止めるコマは数えない',()=>{
+ const plan=videoPlan(fitGraph,5.16,[{gesture:'shy',anchor:1}]);
+ assert.deepEqual(videoPreseeks(plan),[{clip:2,offset:f(11)}]);
+ assert.deepEqual(videoPreseeks(videoPlan(graph,10,[{gesture:'hand_chest',anchor:6}])),[]);
+});
+
+test('使う範囲より前のコマにいて、予定がその範囲に入っていれば、ずれが小さくても飛ぶ',()=>{
+ const loop=fitClips[2];
+ assert.equal(videoSkipsIn(loop,0,f(11)),true);
+ assert.equal(videoSkipsIn(loop,f(11)-.01,f(11)+.01),false);
+ assert.equal(videoSkipsIn(loop,.1,.2),false);
+ assert.equal(videoSkipsIn(fitClips[1],0,.3),false);
 });

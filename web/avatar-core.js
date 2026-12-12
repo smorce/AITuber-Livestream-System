@@ -85,10 +85,8 @@
  // 1コマごとの口の開き（open・half・closed）。
  // 閉じる：無音、近く（前後 MOUTH_PEAK_SPAN コマ）の山より MOUTH_DIP dB 以上静か、前後のコマより MOUTH_SHUT dB 以上低い深い谷。
  // 半分：前後のコマより MOUTH_VALLEY dB 以上低い浅い谷（実際の話し方でも、音の間で口は閉じきらない）。
- // 声が続いても開きっぱなしにしない：MOUTH_OPEN_MAX コマを超えて開くときは、2コマ目より後で
- // MOUTH_OPEN_MAX コマ目までのうち、いちばん声の小さいコマ（音の切れ目）を半分にする（音と口のリズムを合わせる）。
  // 2コマ以上開いた口が閉じるときは、その前の1コマを半分にして、ゆっくり閉じて見せる。
- const MOUTH_DIP=25,MOUTH_SHUT=12,MOUTH_VALLEY=5,MOUTH_OPEN_MAX=4,MOUTH_PEAK_SPAN=6;
+ const MOUTH_DIP=25,MOUTH_SHUT=12,MOUTH_VALLEY=5,MOUTH_PEAK_SPAN=6;
  function mouthOpenings(db,threshold){
    const state=db.map((d,i)=>{
      const peak=Math.max(...db.slice(Math.max(0,i-MOUTH_PEAK_SPAN),i+MOUTH_PEAK_SPAN+1));
@@ -96,48 +94,20 @@
      if(d<threshold||d<peak-MOUTH_DIP||depth>=MOUTH_SHUT)return 'closed';
      return depth>=MOUTH_VALLEY?'half':'open';
    });
-   for(let i=0;i<state.length;){
-     if(state[i]!=='open'){i++;continue;}
-     let j=i;while(j<state.length&&state[j]==='open')j++;
-     for(let a=i;j-a>MOUTH_OPEN_MAX;){
-       let quiet=-1;
-       for(let k=a+2;k<=Math.min(j-2,a+MOUTH_OPEN_MAX);k++)if(quiet<0||db[k]<db[quiet])quiet=k;
-       state[quiet]='half';a=quiet+1;
-     }
-     i=j;
-   }
    for(let i=2;i<state.length;i++)if(state[i]==='closed'&&state[i-1]==='open'&&state[i-2]==='open')state[i-1]='half';
    return state;
  }
- // 小さい口（い・え・う）は開き方が小さく、細かく開け閉めすると震えて見える。
- // 小さい口の後の半分は、その小さい口のままにする。小さい口に挟まれた1コマだけの閉じは、前後の小さい口がどちらも2コマ以上続くときだけ残す。
- // 小さい口どうしの形の切り替えは、3コマ以上続くときだけにする。
- // 1コマだけ開く口は、後ろの閉じた口が2コマ以上続くなら2コマに伸ばす（一瞬だけ開く口も震えに見える）。
+ // 小さい口の直後に半開きを挟むと、閉じる途中で口が大きく見える。
+ // 音量から検出した閉じと、短い母音の持続時間はそのまま使う。
  const SMALL_MOUTHS=new Set(['i','e','u']);
  function settleSmallMouths(shapes){
    const out=shapes.slice();
    for(let i=1;i<out.length;i++){
-     const prev=out[i-1];
-     if(!SMALL_MOUTHS.has(prev))continue;
-     if(out[i]==='half'){out[i]=prev;continue;}
-     if(out[i]!=='closed'||!SMALL_MOUTHS.has(shapes[i+1]))continue;
-     // 1コマだけの閉じは、前後の小さい口がどちらも2コマ以上続くときだけ残す。
-     const left=i>=2&&out[i-2]===prev,right=SMALL_MOUTHS.has(shapes[i+2])||shapes[i+2]==='half';
-     if(!(left&&right))out[i]=prev;
-   }
-   // 小さい口どうしの切り替えは、新しい形が3コマ以上続くときだけ。
-   for(let i=1;i<out.length;i++){
-     if(!SMALL_MOUTHS.has(out[i])||!SMALL_MOUTHS.has(out[i-1])||out[i]===out[i-1])continue;
-     let j=i;while(j<out.length&&out[j]===out[i])j++;
-     if(j-i<3)out.fill(out[i-1],i,j);
-   }
-   for(let i=1;i+2<out.length;i++){
-     if(SHUT.has(out[i])||out[i-1]===out[i]||out[i+1]!=='closed'||out[i+2]!=='closed')continue;
-     out[i+1]=out[i];i++;
+     if(out[i]==='half'&&SMALL_MOUTHS.has(out[i-1]))out[i]=out[i-1];
    }
    return out;
  }
- function mouthShapes(channels,sampleRate,threshold=THRESHOLDS.half){
+ function mouthTrack(channels,sampleRate,threshold=THRESHOLDS.half){
    const length=channels[0]?.length||0,mono=new Float32Array(length),db=[];
    for(const data of channels)for(let i=0;i<length;i++)mono[i]+=data[i]/channels.length;
    const frame=sampleRate/SHAPE_RATE,span=Math.round(sampleRate*.04);
@@ -152,12 +122,21 @@
      const start=Math.max(0,Math.round((i+.5)*frame-span/2)),segment=mono.subarray(start,Math.min(length,start+span));
      return segment.length>=span/2?vowelOf(segment,sampleRate):'closed';
    });
-   return settleSmallMouths(smoothShapes(shapes));
+   // 同じ母音を発している間も、声の強弱であごの開きが変わる。安定した長音には周期運動を足さない。
+   const openings=db.map(d=>.58+.47*Math.max(0,Math.min(1,(d-threshold)/30)));
+   return {shapes:settleSmallMouths(smoothShapes(shapes)),openings};
+ }
+ function mouthShapes(channels,sampleRate,threshold){
+   return mouthTrack(channels,sampleRate,threshold).shapes;
+ }
+ function openingAt(openings,position){
+   if(!openings?.length||!(position>=0))return 1;
+   const f=Math.min(openings.length-1,Math.max(0,position*SHAPE_RATE-.5));
+   const i=Math.floor(f),next=openings[Math.min(i+1,openings.length-1)];
+   return openings[i]+(next-openings[i])*(f-i);
  }
  // 口の形が変わったコマの始めの MOUTH_FADE 秒は、前の口と重ねる（絵の差し替えで口が跳ばないように）。
  const MOUTH_FADE=.015;
- // 口は音より MOUTH_LEAD 秒早く出す。画面の表示は音より少し（1〜2フレーム）遅れて届き、音が先に聞こえるずれは目立つため。
- const MOUTH_LEAD=1/SHAPE_RATE;
  function mouthMixAt(shapes,position){
    const mouth=shapeAt(shapes,position);
    if(!(position>=0))return {mouth,previous:mouth,mix:1};
@@ -412,6 +391,8 @@
  // 間に合わない身ぶり（lateFor）は省く。着いたら、その身ぶりに戻る動画をすぐ流す（なければ VIDEO_SETTLE 秒止まって見せる）。待つ間は、今のキーフレームに戻る動画が収まれば流し、収まらなければ止める。
  function videoPlan(graph,duration,cues){
    const {clips,home,keyframes}=graph,length=route=>routeLength(clips,route);
+   const fitted=videoFit(graph,duration,cues);
+   if(fitted)return fitted;
    const segments=[];
    let t=0,at=home,last=null,loops=0;
    const push=(clip,start,end,offset,hold,rate=1)=>{
@@ -455,15 +436,54 @@
    }
    const back=videoRoute(clips,at,home);
    if(back&&back.length)travel(back,duration);
+   // 最後の待ち：もう動き出さないので、戻る動画が収まらなくても流して固まらないようにする（話し終わりで待機動画へ重ねて切り替わる）。
+   const own=clips.map((c,k)=>k).filter(k=>clips[k].from===at&&clips[k].to===at);
+   while(t<duration&&own.length){
+     const fit=own.map((_,k)=>own[(loops+k)%own.length]).find(i=>clips[i].duration<=duration-t+1e-9);
+     const i=fit??own.reduce((a,b)=>clips[b].duration<clips[a].duration?b:a);
+     push(i,t,t+clips[i].duration,0,false);t+=clips[i].duration;last=i;loops++;
+   }
    if(t<duration)wait(duration);
    return segments;
+ }
+ // 使う範囲（in/out 秒）を測った動画で、話し始めの身ぶり1つだけの発話を止めずにつなぐ速さ。
+ // 入りは VIDEO_FIT_ENTRY 倍の間、しゃべり待ちは VIDEO_FIT_LOOP 倍の間で話し終わりまでを埋め、戻りは話し終わりから VIDEO_FIT_RETURN 倍で流す。
+ const VIDEO_FIT_ENTRY=[1.08,1.12],VIDEO_FIT_LOOP=[.9,1.1],VIDEO_FIT_RETURN=1.15;
+ const span=c=>(c.out??c.duration)-(c.in??0);
+ // 待機から直通の入り → その身ぶりに戻る動画のうち使う範囲が最も長いもの（in/out を測ってあるものだけ）→ 直通の戻り、の3本。
+ // 身ぶりが1つで、入りが言葉の時刻より後に着き（話し始めの身ぶり）、速さが範囲に収まるときだけ。合わなければ null。
+ function videoFit(graph,duration,cues){
+   const {clips,home,keyframes}=graph;
+   if(cues.length!==1||(keyframes[home]||[]).includes(cues[0].gesture))return null;
+   const route=videoRouteToTag(graph,home,cues[0].gesture);
+   if(!route||route.length!==1)return null;
+   const entry=route[0],at=clips[entry].to,back=videoRoute(clips,at,home);
+   const loops=clips.map((c,i)=>i).filter(i=>clips[i].from===at&&clips[i].to===at&&clips[i].in!==undefined&&clips[i].out!==undefined);
+   if(!back||back.length!==1||!loops.length)return null;
+   const loop=loops.reduce((a,b)=>span(clips[b])>span(clips[a])?b:a),into=span(clips[entry]),talk=span(clips[loop]);
+   const entryRate=Math.min(VIDEO_FIT_ENTRY[1],Math.max(VIDEO_FIT_ENTRY[0],into/Math.max(duration-talk,1e-9)));
+   const arrive=into/entryRate,loopRate=talk/(duration-arrive);
+   if(cues[0].anchor>arrive||!(loopRate>=VIDEO_FIT_LOOP[0]&&loopRate<=VIDEO_FIT_LOOP[1]))return null;
+   return [
+     {clip:entry,start:0,end:arrive,offset:clips[entry].in??0,hold:false,rate:entryRate},
+     {clip:loop,start:arrive,end:duration,offset:clips[loop].in,hold:false,rate:loopRate},
+     {clip:back[0],start:duration,end:duration+span(clips[back[0]])/VIDEO_FIT_RETURN,offset:clips[back[0]].in??0,hold:false,rate:VIDEO_FIT_RETURN},
+   ];
+ }
+ // 途中から流し始める動画と位置（切り替えの瞬間に飛ぶと待たされるので、前もって合わせておく）。止めるコマは除く。
+ function videoPreseeks(segments){
+   return segments.filter(s=>!s.hold&&s.offset>0).map(s=>({clip:s.clip,offset:s.offset}));
+ }
+ // 動画がまだ使う範囲（in）より前のコマにいて、予定は範囲に入っているか（ずれが小さくても飛ぶ必要がある）。
+ function videoSkipsIn(clip,current,target){
+   return clip.in!==undefined&&target>=clip.in-1e-9&&current<clip.in-1/(clip.fps||24);
  }
  // 予定の時刻 t に出す動画と、その中の時刻・速さ。
  function videoAt(segments,t){
    const s=segments.find(s=>t<s.end)||segments[segments.length-1],rate=s.rate??1;
    return {clip:s.clip,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
  }
- const api={videoRoute,videoPlan,videoAt,videoLead,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,MOUTH_LEAD,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={videoRoute,videoPlan,videoAt,videoLead,videoPreseeks,videoSkipsIn,VIDEO_FIT_ENTRY,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

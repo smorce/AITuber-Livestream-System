@@ -104,7 +104,7 @@
    if(event.type==='clear'){cancel('cancelled',false);generation=event.generation;}
    if(event.type!=='utterance'||!owner||event.generation!==generation||seen.has(event.id))return;
    seen.add(event.id);if(seen.size>1000)seen.delete(seen.values().next().value);
-   if(machine.id||loading){send({type:'failed',id:event.id,generation});return;}
+   if(machine.id||loading){send({type:'failed',id:event.id,generation,message:'TV is still playing another speech'});return;}
    loading=event;activeEvent=event;for(const clip of videos)clip.muted=true;
    try{
      if(event.mode==='avatar'){
@@ -274,8 +274,8 @@
    }
    if(['mediaFile','speechFile','settingsFile'].includes(e.target.id)){cancel();if(e.target.id==='mediaFile')custom=true;if(e.target.id==='speechFile')queueMicrotask(()=>{fixedSpeech=speechVideo.src;});}
  },true);
- document.addEventListener('visibilitychange',()=>{if(document.hidden){cancel('failed');send({type:'ready',ready:false});lastReady=false;}});
- window.addEventListener('pagehide',()=>{cancel('failed');socket?.close();});
+ document.addEventListener('visibilitychange',()=>{if(document.hidden){cancel('failed',true,'TV tab was hidden');send({type:'ready',ready:false});lastReady=false;}});
+ window.addEventListener('pagehide',()=>{cancel('failed',true,'TV page closed');socket?.close();});
  for(const clip of videos){
    clip.muted=true;
    clip.addEventListener('error',()=>{videoError(clip).catch(error=>fail(error.message));});

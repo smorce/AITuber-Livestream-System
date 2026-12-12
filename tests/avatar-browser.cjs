@@ -92,3 +92,39 @@ test('静止画アバター：身ぶりが音声より先に出て、口が音�
   }
  }finally{await browser.close();}
 });
+
+
+test('基準音声の強弱が同じ口の絵にも反映され、動画のシーク中も口が動く',async()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const file=path.join(__dirname,'../基準音声/好きなものね…え、えっと、そんなこと聞かれても.wav');
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});
+ try{
+   const page=await browser.newPage();
+   await page.routeWebSocket('**/ws?*',()=>{});
+   await page.goto(base+'/'+encodeURIComponent('ブラウン管TV_配信プラットフォーム.html'));
+   const result=await page.evaluate(async encoded=>{
+     const player=AITuberAvatarPlayer,character=await player.load('/avatar/rose/manifest.json');
+     const ctx=new OfflineAudioContext(1,1,48000);
+     const buffer=await ctx.decodeAudioData(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)).buffer);
+     const speech=player.speech(character,[],buffer),item={character,speech};
+     // 基準音声の約0.7秒と1.6秒は、同じ「う・お」の口で声量が違う。
+     const strong=player.frameState(item,17.5/24,0),weak=player.frameState(item,38.5/24,0);
+     const video=character.video,clip=video.graph.clips[video.rest],element=clip.element;
+     if(element.readyState<2)await new Promise(resolve=>element.addEventListener('loadeddata',resolve,{once:true}));
+     const draw=state=>player.render(character,{...state,clip:video.rest,time:0,hold:true});
+     const canvas=draw(strong),context=canvas.getContext('2d');
+     const {x,y}=AITuberAvatarCore.mouthPoseAt(clip,0);
+     const pixels=()=>Array.from(context.getImageData(Math.floor(x)-20,Math.floor(y)-15,40,30).data);
+     const first=pixels();
+     Object.defineProperty(element,'seeking',{value:true});
+     draw(weak);
+     const second=pixels();
+     draw(strong);
+     const third=pixels();
+     return {mouths:[strong.mouth,weak.mouth],changed:first.some((v,i)=>v!==second[i]),restored:first.every((v,i)=>v===third[i])};
+   },fs.readFileSync(file).toString('base64'));
+   assert.ok(result.mouths.every(shape=>shape==='u'||shape==='o'));
+   assert.ok(result.changed,'Mouth pixels did not change during seek');
+   assert.ok(result.restored,'Mouth overlays accumulated during seek');
+ }finally{await browser.close();}
+});

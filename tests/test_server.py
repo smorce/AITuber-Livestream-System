@@ -14,9 +14,18 @@ LLAMA_LLM = {'base_url': 'http://127.0.0.1:1067/v1', 'model': 'Qwen3.5-35B-A3B-G
 
 
 def test_split_long_japanese():
-    parts = split_text('あ' * 180 + '。短文です。')
-    assert all(len(p) <= 70 for p in parts)
-    assert ''.join(parts) == 'あ' * 180 + '。短文です。'
+    parts = split_text('あ' * 300 + '。短文です。')
+    assert all(len(p) <= 150 for p in parts)
+    assert ''.join(parts) == 'あ' * 300 + '。短文です。'
+
+
+def test_split_keeps_short_text_whole_and_cuts_long_text_at_sentence_ends():
+    # 「、」や短い文ごとに別々に読ませると、モデルが余った時間を別の言葉で埋めてしまう。
+    assert split_text('こ、怖くなんてないわよ！ ……ひゃあっ！？') == ['こ、怖くなんてないわよ！ ……ひゃあっ！？']
+    long = 'これは説明の文です、少し長めに書いています。' * 8
+    parts = split_text(long)
+    assert len(parts) > 1 and ''.join(parts) == long
+    assert all(len(p) <= 150 and p.endswith('。') for p in parts)
 
 
 def test_wav_join():
@@ -58,7 +67,7 @@ def test_speech_progress_and_failure_are_reported(monkeypatch):
         monkeypatch.setattr(h.speech, 'synthesize', synthesize)
         await h.set_speech_status('one', 'queued', 0)
         h.reserved.add('one')
-        h.jobs.put_nowait(('one', 0, '一文。二文。'))
+        h.jobs.put_nowait(('one', 0, '一' * 149 + '。二文。'))  # 上限（SPEECH_CHUNK）を超えるので2回に分けて読む
         worker = asyncio.create_task(h.worker())
         try:
             await asyncio.wait_for(finished.wait(), 2)
@@ -305,7 +314,9 @@ def test_avatar_worker_sends_gesture_anchors_without_video(monkeypatch):
         async def notify(event):
             pass
         monkeypatch.setattr(h, 'notify', notify)
+        texts = []
         async def synthesize(text):
+            texts.append(text)
             return wav([(0.1, 0), (0.9, 0.5)])
         async def generate(ident, audio):
             raise AssertionError('video must not be generated in avatar mode')
@@ -324,7 +335,9 @@ def test_avatar_worker_sends_gesture_anchors_without_video(monkeypatch):
             assert event['mode'] == 'avatar'
             assert event['manifest'] == '/avatar/rose/manifest.json'
             assert event['gestures'][0]['gesture'] == 'deny'
-            assert abs(event['gestures'][0]['anchor'] - 1.1) <= 0.011
+            # 発話全体を1回で読ませ、身ぶりの時刻は声の区間の中で文字数の割合（はい=2文字 / 5文字）の位置
+            assert texts == ['はい。ちがう。']
+            assert abs(event['gestures'][0]['anchor'] - (0.1 + 0.9 * 2 / 5)) <= 0.011
         finally:
             worker.cancel()
             try:

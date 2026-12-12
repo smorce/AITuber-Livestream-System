@@ -28,7 +28,7 @@ class SpeechRuntime:
 
     def executable(self):
         configured = self.config.get('executable')
-        installed = Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs/speech.cpp/0.10.1/speech.exe'
+        installed = Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs/speech.cpp/current/speech.exe'
         binary = configured or shutil.which('speech') or (str(installed) if installed.exists() else None)
         if not binary:
             raise RuntimeError('speech executable not found; install speech.cpp or set speech.executable')
@@ -85,7 +85,7 @@ class SpeechRuntime:
 
     async def synthesize(self, text):
         async with self.lock:
-            for device in ([self.device] if self.device == 'cpu' else ['gpu', 'cpu']):
+            for device in (['cpu'] if 'cpu' in (self.device, self.config.get('device')) else ['gpu', 'cpu']):
                 try:
                     if not self.process or self.process.returncode is not None or self.device != device:
                         await self.report('loading', device=device)
@@ -98,6 +98,7 @@ class SpeechRuntime:
                             'input': text,
                             'instructions': self.config['instructions'], 'seed': self.config['seed'],
                             'response_format': 'wav',
+                            **({'duration_scale': self.config['duration_scale']} if 'duration_scale' in self.config else {}),
                         })
                         r.raise_for_status()
                         if r.headers.get('X-Speech-Stop', 'complete') != 'complete':

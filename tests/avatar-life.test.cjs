@@ -76,7 +76,17 @@ test('口の形が変わるときは MOUTH_FADE 秒だけ前の口と重ねる',
  assert.deepEqual(mouthMixAt(shapes,-1),{mouth:'closed',previous:'closed',mix:1});
 });
 
-test('口は音より1コマ（1/24秒）早く出す（画面の表示は音より少し遅れて届くため。音が先に聞こえると、ずれが目立つ）',()=>{
- const {MOUTH_LEAD,SHAPE_RATE}=require('../web/avatar-core.js');
- assert.equal(MOUTH_LEAD,1/SHAPE_RATE);
+test('動画の身ぶりが先行しても口は音声の再生時刻で切り替わる',()=>{
+ const fs=require('node:fs'),vm=require('node:vm');
+ const scope={window:{},AITuberAvatarCore:require('../web/avatar-core.js')};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../web/avatar-player.js'),'utf8'),scope);
+ const {frameState}=scope.window.AITuberAvatarPlayer;
+ const item={character:{video:{}},speech:{duration:3/24,lead:.2,shapes:['a','closed','i'],
+   plan:[{clip:0,start:0,end:1,offset:0}]}};
+ const mouth=t=>frameState(item,t,0).mouth;
+ assert.equal(mouth(-.01),'closed');
+ assert.equal(mouth(.03),'a');
+ assert.equal(mouth(.07),'closed');
+ assert.equal(mouth(.115),'i');
+ assert.equal(mouth(.13),'closed');
 });

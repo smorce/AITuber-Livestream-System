@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from avatar_runtime import GestureTagFilter, gesture_anchors
+from avatar_runtime import GestureTagFilter, text_anchors
 from speech_runtime import SpeechRuntime
 from video_runtime import VideoRuntime
 
@@ -28,10 +28,19 @@ TV = 'ブラウン管TV_配信プラットフォーム.html'
 log = logging.getLogger('aituber')
 
 
+SPEECH_CHUNK = 150
+
+
 def split_text(text):
+    """合成の単位に分ける。短い断片を別々に読ませると、余った時間を別の言葉で埋めてしまうので、
+    文（。！？）をつないで SPEECH_CHUNK 文字までを1回で読ませる。それより長い文だけ途中で切る。"""
     parts = []
-    for sentence in re.findall(r'[^。！？!?、\n]+[。！？!?、\n]*|[。！？!?、\n]+', text):
-        parts.extend(sentence[i:i + 70] for i in range(0, len(sentence), 70))
+    for sentence in re.findall(r'[^。！？!?\n]+[。！？!?\n]*|[。！？!?\n]+', text):
+        for piece in (sentence[i:i + SPEECH_CHUNK] for i in range(0, len(sentence), SPEECH_CHUNK)):
+            if parts and len(parts[-1]) + len(piece) <= SPEECH_CHUNK:
+                parts[-1] += piece
+            else:
+                parts.append(piece)
     return [p for p in parts if p.strip()]
 
 
@@ -249,8 +258,8 @@ class Hub:
                 continue
             try:
                 segments = text if isinstance(text, list) else [{'text': text, 'gesture': None}]
-                segment_parts = [split_text(segment['text']) for segment in segments]
-                parts = [part for group in segment_parts for part in group]
+                # 身ぶりのタグでは区切らず、発話全体を読ませる（身ぶりの時刻は text_anchors で見積もる）。
+                parts = split_text(''.join(segment['text'] for segment in segments))
                 completed = 0
                 async def runtime_status(phase, **details):
                     await self.set_speech_status(ident, phase, generation, completed=completed, total=len(parts), **details)
@@ -258,17 +267,15 @@ class Hub:
                 await runtime_status('loading' if self.speech.process is None else 'synthesizing')
                 async def generate():
                     nonlocal completed
-                    grouped = []
-                    for segment, group in zip(segments, segment_parts):
-                        grouped.append({'gesture': segment['gesture'], 'chunks': []})
-                        for part in group:
-                            grouped[-1]['chunks'].append(await self.speech.synthesize(part))
-                            completed += 1
-                            await runtime_status('synthesizing')
-                    audio = join_wavs([chunk for segment in grouped for chunk in segment['chunks']])
+                    chunks = []
+                    for part in parts:
+                        chunks.append((part, await self.speech.synthesize(part)))
+                        completed += 1
+                        await runtime_status('synthesizing')
+                    audio = join_wavs([wav for _, wav in chunks])
                     if avatar_config().get('enabled'):
                         if generation == self.generation:
-                            self.gestures[ident] = gesture_anchors(grouped)
+                            self.gestures[ident] = text_anchors(segments, chunks)
                     elif CONFIG.get('video', {}).get('enabled'):
                         self.video_runtime.on_status = runtime_status
                         try:

@@ -90,6 +90,12 @@ def wav_duration(data):
 
 def voiced_onset(data, threshold_db=VOICED_DB, window=0.01):
     """最初に有声音（全チャンネルのRMSがしきい値以上）となる時刻（秒）。無ければNone。"""
+    span = voiced_span(data, threshold_db, window)
+    return span[0] if span else None
+
+
+def voiced_span(data, threshold_db=VOICED_DB, window=0.01):
+    """有声音（全チャンネルのRMSがしきい値以上）の最初と最後の時刻（秒）。無ければNone。"""
     channels, width, rate, frames, raw = _read(data)
     codes = {2: 'h', 4: 'i'}
     if width not in codes:
@@ -100,30 +106,46 @@ def voiced_onset(data, threshold_db=VOICED_DB, window=0.01):
     full = float(2 ** (8 * width - 1))
     limit = (10 ** (threshold_db / 20)) ** 2
     step = max(1, round(rate * window))
+    voiced = []
     for start in range(0, frames, step):
         chunk = samples[start * channels:min(frames, start + step) * channels]
         if chunk and sum((s / full) ** 2 for s in chunk) / len(chunk) >= limit:
-            return start / rate
-    return None
+            voiced.append(start)
+    if not voiced:
+        return None
+    return voiced[0] / rate, min(frames, voiced[-1] + step) / rate
 
 
-def gesture_anchors(segments):
-    """区間ごとに合成したWAV列から、身ぶり付き区間の最初の有声音の時刻を連結後の時間軸で返す。
+SILENT_MARKS = re.compile(r'[\s、。，．,.！？!?…‥・「」『』（）()〜～]')
 
-    segments: [{'gesture': str|None, 'chunks': [wav bytes, ...]}]
-    時刻が求まらない身ぶりは省略する（仕様6.1-3）。
+
+def spoken_length(text):
+    """読み上げで声になる文字の数（句読点・記号・空白は数えない）。"""
+    return len(SILENT_MARKS.sub('', text))
+
+
+def text_anchors(segments, chunks):
+    """発話全体を合成した声から、身ぶりの時刻を見積もる。Speech.cpp は文字ごとの時刻を返さないので、
+    身ぶり付き区間の最初の文字を、その文字を含む合成単位の有声区間の中で、文字数の割合の位置に置く。
+
+    segments: [{'text': str, 'gesture': str|None}]
+    chunks: [(合成した文, wav bytes)]。文をつなぐと segments の文をつないだものと同じ。
+    時刻が求まらない身ぶり（声になる文字が無い・無音）は省略する。
     """
-    anchors, offset = [], 0.0
+    places, offset, before = [], 0.0, 0
+    for text, data in chunks:
+        count = spoken_length(text)
+        places.append((before, count, offset, voiced_span(data)))
+        offset += wav_duration(data)
+        before += count
+    anchors, position = [], 0
     for segment in segments:
-        local = 0.0
-        found = None
-        for chunk in segment['chunks']:
-            if segment['gesture'] and found is None:
-                onset = voiced_onset(chunk)
-                if onset is not None:
-                    found = offset + local + onset
-            local += wav_duration(chunk)
-        if found is not None:
-            anchors.append({'gesture': segment['gesture'], 'anchor': round(found, 4)})
-        offset += local
+        count = spoken_length(segment['text'])
+        if segment['gesture'] and count:
+            for start, length, at, span in places:
+                if start <= position < start + length and span:
+                    time = at + span[0] + (span[1] - span[0]) * (position - start) / length
+                    anchors.append({'gesture': segment['gesture'], 'anchor': round(time, 4)})
+                    break
+        position += count
     return anchors
