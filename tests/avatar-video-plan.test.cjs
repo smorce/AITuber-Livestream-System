@@ -103,3 +103,21 @@ test('時刻から、出す動画とその中の時刻を引く',()=>{
  assert.deepEqual(videoAt(plan,-1),{clip:0,time:0,hold:true,rate:1});
  assert.deepEqual(videoAt(plan,99),{clip:2,time:2,hold:false,rate:1});
 });
+
+test('身ぶりで止めている間は、呼吸と体の揺れをつける。止めた区間の出入りでは0に戻し、動画が流れているときは揺らさない',()=>{
+ const {holdMotion,HOLD_IN,HOLD_OUT}=require('../web/avatar-core.js');
+ const plan=[{clip:0,start:0,end:2,offset:0,hold:false,rate:1},{clip:0,start:2,end:8,offset:1.9,hold:true,rate:1},{clip:1,start:8,end:10,offset:0,hold:false,rate:1}];
+ const still={scale:1,angle:0};
+ assert.deepEqual(holdMotion(plan,1,3),still);// 動画が流れている
+ assert.deepEqual(holdMotion(plan,9,3),still);
+ assert.deepEqual(holdMotion(plan,2,3),still);// 止めた瞬間は動画と同じ絵
+ assert.deepEqual(holdMotion(plan,8-1e-9,3),still);// 流れ出す直前も同じ絵
+ const mid=[];
+ for(let now=0;now<10;now+=.25)mid.push(holdMotion(plan,5,now));
+ assert.ok(mid.some(m=>m.scale>1)&&mid.every(m=>m.scale>=1&&m.scale<=1.01),JSON.stringify(mid));
+ assert.ok(mid.some(m=>m.angle>0)&&mid.some(m=>m.angle<0)&&mid.every(m=>Math.abs(m.angle)<=.6),JSON.stringify(mid));
+ // 出入りはなめらか（途中の大きさ）
+ const enter=holdMotion(plan,2+HOLD_IN/2,1.8),full=holdMotion(plan,5,1.8);
+ assert.ok(Math.abs(enter.angle)<Math.abs(full.angle)&&Math.abs(enter.angle)>0,JSON.stringify([enter,full]));
+ assert.ok(HOLD_OUT>0);
+});

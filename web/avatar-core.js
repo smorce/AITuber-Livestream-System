@@ -460,7 +460,18 @@
    const s=segments.find(s=>t<s.end)||segments[segments.length-1],rate=s.rate??1;
    return {clip:s.clip,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
  }
- const api={videoRoute,videoPlan,videoAt,videoLead,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,MOUTH_LEAD,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ // 身ぶりの絵で止めている間（hold）の呼吸と体の揺れ。絵全体を下端の中央を中心に、呼吸でわずかに大きくし、ゆっくり傾ける。
+ // 止めた区間に入ってから HOLD_IN 秒で大きくし、出る HOLD_OUT 秒前までに戻す（動画が止まる・流れ出す瞬間は動画と同じ絵）。
+ // 背景はほぼ無地なので、絵ごと動かしても背景の動きは目立たない。
+ const HOLD_IN=.6,HOLD_OUT=.5,HOLD_SWAY=.5;
+ function holdMotion(segments,t,now){
+   const s=segments.find(s=>t<s.end);
+   const amount=s?.hold?ease(Math.max(0,Math.min(1,(t-s.start)/HOLD_IN,(s.end-t)/HOLD_OUT))):0;
+   if(!(amount>0))return {scale:1,angle:0};
+   return {scale:Math.round((1+(breathAt(now)-1)*amount)*1000)/1000,
+     angle:Math.round(HOLD_SWAY*Math.sin(2*Math.PI*now/SWAY_PERIOD)*amount*100)/100};
+ }
+ const api={videoRoute,videoPlan,videoAt,holdMotion,HOLD_IN,HOLD_OUT,videoLead,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,MOUTH_LEAD,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
