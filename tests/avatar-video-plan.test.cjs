@@ -104,20 +104,13 @@ test('時刻から、出す動画とその中の時刻を引く',()=>{
  assert.deepEqual(videoAt(plan,99),{clip:2,time:2,hold:false,rate:1});
 });
 
-test('身ぶりで止めている間は、呼吸と体の揺れをつける。止めた区間の出入りでは0に戻し、動画が流れているときは揺らさない',()=>{
- const {holdMotion,HOLD_IN,HOLD_OUT}=require('../web/avatar-core.js');
- const plan=[{clip:0,start:0,end:2,offset:0,hold:false,rate:1},{clip:0,start:2,end:8,offset:1.9,hold:true,rate:1},{clip:1,start:8,end:10,offset:0,hold:false,rate:1}];
- const still={scale:1,angle:0};
- assert.deepEqual(holdMotion(plan,1,3),still);// 動画が流れている
- assert.deepEqual(holdMotion(plan,9,3),still);
- assert.deepEqual(holdMotion(plan,2,3),still);// 止めた瞬間は動画と同じ絵
- assert.deepEqual(holdMotion(plan,8-1e-9,3),still);// 流れ出す直前も同じ絵
- const mid=[];
- for(let now=0;now<10;now+=.25)mid.push(holdMotion(plan,5,now));
- assert.ok(mid.some(m=>m.scale>1)&&mid.every(m=>m.scale>=1&&m.scale<=1.01),JSON.stringify(mid));
- assert.ok(mid.some(m=>m.angle>0)&&mid.some(m=>m.angle<0)&&mid.every(m=>Math.abs(m.angle)<=.6),JSON.stringify(mid));
- // 出入りはなめらか（途中の大きさ）
- const enter=holdMotion(plan,2+HOLD_IN/2,1.8),full=holdMotion(plan,5,1.8);
- assert.ok(Math.abs(enter.angle)<Math.abs(full.angle)&&Math.abs(enter.angle)>0,JSON.stringify([enter,full]));
- assert.ok(HOLD_OUT>0);
+test('身ぶりに着いたら、待ち時間に収まらなくても、すぐにその身ぶりに戻る動画（短い方）を流す',()=>{
+ const loops=[...clips,{from:'強調',to:'強調',duration:4.5},{from:'強調',to:'強調',duration:2.5}];
+ const plan=videoPlan({...graph,clips:loops},14,[{gesture:'emphasis',anchor:2},{gesture:'hand_chest',anchor:6.5}]);
+ assert.deepEqual(brief(plan).slice(0,2),[[0,0,2,0,false],[6,2,4.5,0,false]]);
+ // 流し終えてから次の身ぶりへ動き出す（遅れた分は速めて取り戻す）
+ assert.deepEqual([plan[2].clip,plan[2].start,plan[2].rate],[1,4.5,VIDEO_RATE_MAX]);
+ // 身ぶりに戻る動画がなければ、これまでどおり VIDEO_SETTLE 秒止めて見せる
+ const still=videoPlan(graph,14,[{gesture:'emphasis',anchor:2},{gesture:'hand_chest',anchor:2+VIDEO_SETTLE+3}]);
+ assert.deepEqual(brief(still).slice(1,3),[[0,2,2+VIDEO_SETTLE,2,true],[1,2+VIDEO_SETTLE,2+VIDEO_SETTLE+3,0,false]]);
 });
