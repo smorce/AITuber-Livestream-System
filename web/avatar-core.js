@@ -409,7 +409,7 @@
  // 1回の発話で出す動画の予定。segments[i]={clip,start,end,offset,hold,rate}：start〜end の間、動画 clip を
  // offset 秒の位置から rate 倍で流す（hold なら offset のコマで止める）。正面から始め、タグの言葉の時刻にその
  // キーフレームへ着くよう動き出し、話し終わりに正面へ着くよう戻る。間に合わなければ動画を速め、それでも
- // 間に合わない身ぶり（lateFor）は省く。着いたら VIDEO_SETTLE 秒は止まって見せる。待つ間は、今のキーフレームに戻る動画が収まれば流し、収まらなければ止める。
+ // 間に合わない身ぶり（lateFor）は省く。着いたら、その身ぶりに戻る動画をすぐ流す（なければ VIDEO_SETTLE 秒止まって見せる）。待つ間は、今のキーフレームに戻る動画が収まれば流し、収まらなければ止める。
  function videoPlan(graph,duration,cues){
    const {clips,home,keyframes}=graph,length=route=>routeLength(clips,route);
    const segments=[];
@@ -448,7 +448,10 @@
      const moving=length(route)/rateFor(route,cue.anchor);
      if(Math.max(t,cue.anchor-moving)+moving>cue.anchor+lateFor(sorted,i,duration))continue;
      travel(route,cue.anchor);
-     wait(t+VIDEO_SETTLE);
+     // 着いたら、身ぶりに戻る動画（短い方）をすぐ流す。なければ VIDEO_SETTLE 秒止めて見せる。
+     const own=clips.map((c,k)=>k).filter(k=>clips[k].from===at&&clips[k].to===at).sort((a,b)=>clips[a].duration-clips[b].duration);
+     if(own.length){push(own[0],t,t+clips[own[0]].duration,0,false);t+=clips[own[0]].duration;last=own[0];}
+     else wait(t+VIDEO_SETTLE);
    }
    const back=videoRoute(clips,at,home);
    if(back&&back.length)travel(back,duration);
@@ -460,18 +463,7 @@
    const s=segments.find(s=>t<s.end)||segments[segments.length-1],rate=s.rate??1;
    return {clip:s.clip,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
  }
- // 身ぶりの絵で止めている間（hold）の呼吸と体の揺れ。絵全体を下端の中央を中心に、呼吸でわずかに大きくし、ゆっくり傾ける。
- // 止めた区間に入ってから HOLD_IN 秒で大きくし、出る HOLD_OUT 秒前までに戻す（動画が止まる・流れ出す瞬間は動画と同じ絵）。
- // 背景はほぼ無地なので、絵ごと動かしても背景の動きは目立たない。
- const HOLD_IN=.6,HOLD_OUT=.5,HOLD_SWAY=.5;
- function holdMotion(segments,t,now){
-   const s=segments.find(s=>t<s.end);
-   const amount=s?.hold?ease(Math.max(0,Math.min(1,(t-s.start)/HOLD_IN,(s.end-t)/HOLD_OUT))):0;
-   if(!(amount>0))return {scale:1,angle:0};
-   return {scale:Math.round((1+(breathAt(now)-1)*amount)*1000)/1000,
-     angle:Math.round(HOLD_SWAY*Math.sin(2*Math.PI*now/SWAY_PERIOD)*amount*100)/100};
- }
- const api={videoRoute,videoPlan,videoAt,holdMotion,HOLD_IN,HOLD_OUT,videoLead,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,MOUTH_LEAD,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={videoRoute,videoPlan,videoAt,videoLead,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,MOUTH_LEAD,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
