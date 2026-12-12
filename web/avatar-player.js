@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthShapes,mouthMixAt,MOUTH_LEAD,gestureLead,eyesAt,timelineAt,poseTimeline,videoPlan,videoAt,videoLead,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthShapes,mouthMixAt,MOUTH_LEAD,gestureLead,eyesAt,timelineAt,poseTimeline,videoPlan,videoAt,videoLead,holdMotion,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
 
  function loadImage(url){
@@ -119,8 +119,9 @@
    const speech=item.speech,playing=speech&&Number.isFinite(position)&&position<speech.duration;
    if(item.character.video){
      const shown=speech?videoAt(speech.plan,position+speech.lead):{clip:item.character.video.rest,time:0,hold:true,rate:1};
+     const motion=speech?holdMotion(speech.plan,position+speech.lead,now):{scale:1,angle:0};
      const mouth=playing?mouthMixAt(speech.shapes,position+MOUTH_LEAD):{mouth:'closed',previous:'closed',mix:1};
-     return {...shown,mouth:mouth.mouth,previousMouth:mouth.previous,mouthMix:mouth.mix};
+     return {...shown,...motion,mouth:mouth.mouth,previousMouth:mouth.previous,mouthMix:mouth.mix};
    }
    const pose=playing?timelineAt(speech.timeline,position):{name:'neutral',previous:'neutral',mix:1};
    const mouth=playing?mouthMixAt(speech.shapes,position+MOUTH_LEAD):{mouth:'closed',previous:'closed',mix:1};
@@ -187,10 +188,14 @@
    const {canvas}=character,ctx=canvas.getContext('2d');
    ctx.setTransform(1,0,0,1,0,0);
    ctx.drawImage(element,0,0,canvas.width,canvas.height);
+   // 止めた絵の呼吸と揺れ：下端の中央を中心に絵ごと動かす（傾けて空く角は、下に描いた元の絵で埋まる）。口も同じだけ動かす。
+   const {width:w,height:h}=canvas,scale=state.scale??1,angle=state.angle??0;
+   const body=new DOMMatrix().translate(w/2,h).rotate(angle).scale(scale).translate(-w/2,-h);
+   if(scale!==1||angle!==0){ctx.setTransform(body);ctx.drawImage(element,0,0,w,h);}
    const pose=mouthPoseAt(clip,element.currentTime);
    const draw=(shape,alpha)=>{
      const image=mouthImage(video,shape);
-     ctx.globalAlpha=alpha;ctx.setTransform(...mouthMatrix(pose,image.width,image.height));ctx.drawImage(image,0,0);
+     ctx.globalAlpha=alpha;ctx.setTransform(body.multiply(new DOMMatrix(mouthMatrix(pose,image.width,image.height))));ctx.drawImage(image,0,0);
    };
    const mix=state.mouthMix??1;
    if(mix<1)draw(state.previousMouth,1);
