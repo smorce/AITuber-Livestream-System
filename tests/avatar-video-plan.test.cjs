@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {videoRoute,videoPlan,videoAt,videoLead,videoPreseeks,videoSkipsIn,VIDEO_LATE,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,VIDEO_HOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_RATE,VIDEO_FIT_TAILS}=require('../web/avatar-core.js');
+const {videoRoute,videoPlan,videoAt,videoLead,videoPreseeks,videoSlots,videoSkipsIn,VIDEO_LATE,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,VIDEO_HOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_RATE,VIDEO_FIT_TAILS}=require('../web/avatar-core.js');
 
 // 動画は「開始のキーフレーム→終了のキーフレーム」。キーフレームごとに対応するタグを持つ。
 const clips=[
@@ -97,11 +97,11 @@ test('着いた身ぶりは VIDEO_SETTLE 秒は見せてから次へ動く。話
 
 test('時刻から、出す動画とその中の時刻を引く',()=>{
  const plan=videoPlan(graph,10,[{gesture:'hand_chest',anchor:6}]);
- assert.deepEqual(videoAt(plan,.5),{clip:0,time:0,hold:true,rate:1});
- assert.deepEqual(videoAt(plan,4),{clip:1,time:1,hold:false,rate:1});
- assert.deepEqual(videoAt(plan,7),{clip:1,time:3,hold:true,rate:1});
- assert.deepEqual(videoAt(plan,-1),{clip:0,time:0,hold:true,rate:1});
- assert.deepEqual(videoAt(plan,99),{clip:2,time:2,hold:false,rate:1});
+ assert.deepEqual(videoAt(plan,.5),{clip:0,slot:0,time:0,hold:true,rate:1});
+ assert.deepEqual(videoAt(plan,4),{clip:1,slot:0,time:1,hold:false,rate:1});
+ assert.deepEqual(videoAt(plan,7),{clip:1,slot:0,time:3,hold:true,rate:1});
+ assert.deepEqual(videoAt(plan,-1),{clip:0,slot:0,time:0,hold:true,rate:1});
+ assert.deepEqual(videoAt(plan,99),{clip:2,slot:0,time:2,hold:false,rate:1});
 });
 
 test('身ぶりに着いたら、待ち時間に収まらなくても、すぐにその身ぶりに戻る動画（短い方）を流す',()=>{
@@ -165,10 +165,25 @@ test('つないだ予定の速さは、待機動画と同じ等速で始まっ�
  }
 });
 
-test('途中から流す動画は、前もってその位置へ合わせておく。止めるコマは数えない',()=>{
- const plan=videoPlan(fitGraph,5.16,[{gesture:'shy',anchor:1}]);
- assert.deepEqual(videoPreseeks(plan),[{clip:2,offset:f(11)}]);
- assert.deepEqual(videoPreseeks(videoPlan(graph,10,[{gesture:'hand_chest',anchor:6}])),[]);
+test('同じ動画をまた使うときは、もう一方の再生器を使う（続けて使っても、流しながら次の位置へ合わせておける）',()=>{
+ const plan=videoSlots([{clip:4},{clip:4},{clip:0},{clip:4},{clip:1}]);
+ assert.deepEqual(plan.map(s=>s.slot),[0,1,0,0,0]);
+ assert.equal(videoAt(videoSlots([{clip:4,start:0,end:1,offset:0},{clip:4,start:1,end:2,offset:0}]),1.5).slot,1);
+});
+
+test('使う前に、各再生器を次に使う位置へ合わせておく。前に最後まで流した動画のために、頭から使う区間も含める。止めるコマは数えない',()=>{
+ const plan=videoSlots(videoPlan(fitGraph,5.16,[{gesture:'shy',anchor:1}]));
+ assert.deepEqual(videoPreseeks(plan),plan.filter(s=>!s.hold).map(s=>({clip:s.clip,slot:s.slot,offset:s.offset})));
+ assert.ok(videoPreseeks(plan).some(s=>s.clip===2&&s.offset===f(11)));
+ assert.ok(videoPreseeks(plan).some(s=>s.offset===0));
+});
+
+test('切り替えた後は、まだ始まっていない区間だけを、再生器ごとに最初の1回分だけ合わせる',()=>{
+ const plan=videoSlots([
+  {clip:4,start:0,end:1,offset:.5},{clip:4,start:1,end:2,offset:.5},{clip:0,start:2,end:3,offset:0},
+  {clip:4,start:3,end:4,offset:.5},{clip:4,start:4,end:5,offset:.7},{clip:1,start:5,end:6,offset:0,hold:true}]);
+ assert.deepEqual(videoPreseeks(plan,1.2),[{clip:0,slot:0,offset:0},{clip:4,slot:0,offset:.5},{clip:4,slot:1,offset:.7}]);
+ assert.deepEqual(videoPreseeks(plan,5.5),[]);
 });
 
 test('使う範囲より前のコマにいて、予定がその範囲に入っていれば、ずれが小さくても飛ぶ',()=>{

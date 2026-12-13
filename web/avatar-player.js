@@ -69,17 +69,21 @@
    return video;
  }
  // 読み込んだ動画は新しく使った順に VIDEO_KEEP 本まで残し、古いものは手放す（全部の組み合わせを持つと重いため）。
+ // 1本の動画に再生器を2つまで持つ（slot。同じ動画をまた使うときは、もう一方を前もって次の位置へ合わせておく）。
  const VIDEO_KEEP=40;
- function clipElement(video,index){
+ function clipElement(video,index,slot=0){
    const clip=video.graph.clips[index];
    video.loaded=[index,...video.loaded.filter(i=>i!==index)];
-   if(!clip.element)clip.element=Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src:clip.src});
+   clip.elements??=[];
+   clip.elements[slot]??=Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src:clip.src});
    for(const old of video.loaded.splice(VIDEO_KEEP)){
      const c=video.graph.clips[old];
-     if(c.element===video.active)continue;
-     c.element.removeAttribute('src');c.element.load();c.element=null;
+     c.elements=c.elements.map(e=>{
+       if(!e||e===video.active)return e;
+       e.removeAttribute('src');e.load();return undefined;
+     });
    }
-   return clip.element;
+   return clip.elements[slot];
  }
  function load(manifestUrl){
    if(!characters.has(manifestUrl))characters.set(manifestUrl,loadCharacter(manifestUrl).catch(error=>{characters.delete(manifestUrl);throw error;}));
@@ -96,7 +100,7 @@
    // 話し終わりに待機へ戻りきっていなければ、end まで動画を流してから待機動画に戻す。
    if(character.video){
      const {lead,plan}=videoSpeech(character.video.graph,cues,duration);
-     for(const s of plan)clipElement(character.video,s.clip);
+     for(const s of plan)clipElement(character.video,s.clip,s.slot);
      preseek(character.video,plan);
      const end=Math.max(duration,plan[plan.length-1].end-lead);
      return {character,gestures:cues,levels,shapes,openings,jaw:jawTrack(shapes,openings),duration,end,plan,lead,audioStart:null};
@@ -105,10 +109,13 @@
    const timeline=poseTimeline(levels,duration,{poses:character.poses,tags:character.tags,calm:character.calm,cues,seed});
    return {character,gestures:cues,levels,shapes,openings,gaze:gazeTimeline(levels,duration,seed),duration,timeline,lead:gestureLead(cues),audioStart:null};
  }
- // 途中から流す動画は、使う位置へ前もって合わせる（前の発話で最後まで流した動画も、毎回合わせ直す）。
- // 映っている動画は飛ばさない（warm で待機の絵に切り替えてから、もう一度合わせる）。
- function preseek(video,plan){
-   for(const {clip,offset} of videoPreseeks(plan)){const element=clipElement(video,clip);if(element!==video.active)element.currentTime=offset;}
+ // 使う再生器を、次に使う位置へ前もって合わせる（前の発話で最後まで流した動画も、毎回合わせ直す）。
+ // 発話の始めは全部の区間、切り替えのたびに after 秒より後の区間。映っている動画は飛ばさない（warm で待機の絵に切り替えてから、もう一度合わせる）。
+ function preseek(video,plan,after){
+   for(const {clip,slot,offset} of videoPreseeks(plan,after)){
+     const element=clipElement(video,clip,slot);
+     if(element!==video.active&&!element.seeking&&Math.abs(element.currentTime-offset)>1e-3)element.currentTime=offset;
+   }
  }
  // 目の絵：まばたきを優先し、開いている間は目線（left・right・down）の絵があれば使う。
  // 顔に半目の絵がなければ、まばたきの半目の間も閉じた目にする。顔のない中割のコマは絵のまま。
@@ -125,7 +132,8 @@
    const mouth=playing?mouthMixAt(speech.shapes,position):{mouth:'closed',previous:'closed',mix:1};
    const opening=playing?openingAt(speech.openings,position):1;
    if(item.character.video){
-     const video=item.character.video,shown=speech?videoAt(speech.plan,position+speech.lead):{clip:video.rest,time:video.graph.clips[video.rest].in??0,hold:true,rate:1};
+     const video=item.character.video,at=speech?position+speech.lead:null;
+     const shown=speech?{...videoAt(speech.plan,at),plan:speech.plan,at}:{clip:video.rest,slot:0,time:video.graph.clips[video.rest].in??0,hold:true,rate:1};
      // あごは口の開きに合わせ、胸の呼吸は予定の始めから終わりまで（両端で0）。
      const jaw=playing?jawAt(speech.jaw,position):0;
      const breath=speech&&Number.isFinite(position)?videoBreath(position+speech.lead,speech.plan[speech.plan.length-1].end):0;
@@ -183,9 +191,14 @@
  }
  // キーフレーム動画のコマを描き、口の絵をそのコマの顔の位置に重ねる。動画は予定の時刻に合わせて流す。
  function renderVideo(character,state){
-   const video=character.video,clip=video.graph.clips[state.clip],element=clip.element||clipElement(video,state.clip);
+   const video=character.video,clip=video.graph.clips[state.clip],slot=state.slot??0,element=clip.elements?.[slot]||clipElement(video,state.clip,slot);
    // 切り替えでも、近い位置なら飛ばずに流し始める（読み込み済みの動画は 0 秒の位置にあり、飛ぶと少し待たされる）。
-   if(video.active!==element){video.active?.pause();video.active=element;if(Math.abs(element.currentTime-state.time)>VIDEO_SEEK||videoSkipsIn(clip,element.currentTime,state.time))element.currentTime=state.time;}
+   // 切り替えたら、映らなくなった再生器も含めて、この先で使う再生器を次の位置へ合わせておく。
+   if(video.active!==element){
+     video.active?.pause();video.active=element;
+     if(Math.abs(element.currentTime-state.time)>VIDEO_SEEK||videoSkipsIn(clip,element.currentTime,state.time))element.currentTime=state.time;
+     if(state.plan)preseek(video,state.plan,state.at);
+   }
    if(state.hold){
      if(!element.paused)element.pause();
      if(!element.seeking&&Math.abs(element.currentTime-state.time)>.03)element.currentTime=state.time;

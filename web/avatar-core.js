@@ -672,13 +672,26 @@
    const lead=videoLead(graph,cues,duration);
    if(lead>0){
      const plan=videoPlan(graph,duration+lead,cues.map(c=>({...c,anchor:c.anchor+lead})));
-     if(plan.some(s=>graph.clips[s.clip].to!==graph.home))return {lead,plan};
+     if(plan.some(s=>graph.clips[s.clip].to!==graph.home))return {lead,plan:videoSlots(plan)};
    }
-   return {lead:0,plan:videoPlan(graph,duration,cues)};
+   return {lead:0,plan:videoSlots(videoPlan(graph,duration,cues))};
  }
- // 途中から流し始める動画と位置（切り替えの瞬間に飛ぶと待たされるので、前もって合わせておく）。止めるコマは除く。
- function videoPreseeks(segments){
-   return segments.filter(s=>!s.hold&&s.offset>0).map(s=>({clip:s.clip,offset:s.offset}));
+ // 動画ごとに再生器を2つ持ち、同じ動画の k 回目の使用は再生器 k%2 で流す（slot）。
+ // 続けて同じ動画を使っても、流している間にもう一方を次の位置へ合わせておけるため。
+ function videoSlots(segments){
+   const uses=new Map();
+   return segments.map(s=>{const k=uses.get(s.clip)??0;uses.set(s.clip,k+1);return {...s,slot:k%2};});
+ }
+ // after 秒より後に始まる区間の、再生器ごとに次に使う位置（切り替えの瞬間に飛ぶと待たされるので、前もって合わせておく）。
+ // 前の発話で最後まで流した再生器もあるので、頭から使う区間も含める。止めるコマは除く。
+ function videoPreseeks(segments,after=-Infinity){
+   const seen=new Set(),out=[];
+   for(const s of segments){
+     const key=s.clip+'/'+(s.slot??0);
+     if(s.hold||s.start<=after||seen.has(key))continue;
+     seen.add(key);out.push({clip:s.clip,slot:s.slot??0,offset:s.offset});
+   }
+   return out;
  }
  // 動画がまだ使う範囲（in）より前のコマにいて、予定は範囲に入っているか（ずれが小さくても飛ぶ必要がある）。
  function videoSkipsIn(clip,current,target){
@@ -687,8 +700,8 @@
  // 予定の時刻 t に出す動画と、その中の時刻・速さ。
  function videoAt(segments,t){
    const s=segments.find(s=>t<s.end)||segments[segments.length-1],rate=s.rate??1;
-   if(s.ease){const {time,rate:now}=easedAt(s,Math.max(0,Math.min(t,s.end)-s.start));return {clip:s.clip,time:s.offset+time,hold:false,rate:now};}
-   return {clip:s.clip,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
+   if(s.ease){const {time,rate:now}=easedAt(s,Math.max(0,Math.min(t,s.end)-s.start));return {clip:s.clip,slot:s.slot??0,time:s.offset+time,hold:false,rate:now};}
+   return {clip:s.clip,slot:s.slot??0,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
  }
  // 加減速する区間の、始めから u 秒の時点の速さと、それまでに進んだ動画の中の秒（速さの積分）。
  function easedAt(s,u){
@@ -733,7 +746,7 @@
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
