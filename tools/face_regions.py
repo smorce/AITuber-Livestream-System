@@ -22,8 +22,8 @@ REGIONS = {'chin': ((0, 20), (14, 6), True, 1.5), 'chest': ((0, 135), (40, 50), 
 # 違い（色の差の 90 パーセンタイル）が下の値以下なら隠れていない、上の値以上なら隠れている。
 # あごは動画の中で話して動くあごでも違いが出る（そのときは重ねて動かさない）。胸は体の傾きで 40 近くまで違う。手が入ると 110 を超える。
 THRESHOLDS = {'chin': (18.0, 40.0), 'chest': (40.0, 90.0)}
-# 隠れるコマの前後 REACH コマも動かさない（手が来る前に止め、離れてから戻す）。
-REACH = 3
+# 隠れるコマの前後 REACH 秒も動かさない（手が来る前に止め、離れてから戻す）。24fps なら 3 コマ。
+REACH = 0.125
 
 
 def points(radii, step=2):
@@ -61,10 +61,11 @@ def differences(frames, poses, reference, reference_pose):
     return out
 
 
-def weights(diffs, low, high):
-    """違いを 0〜9 の文字列にする。隠れたコマの前後 REACH コマも小さい方にそろえる。"""
+def weights(diffs, low, high, fps=24):
+    """違いを 0〜9 の文字列にする。隠れたコマの前後 REACH 秒も小さい方にそろえる。"""
     w = np.clip((high - np.asarray(diffs, float)) / (high - low), 0, 1)
-    near = np.array([w[max(0, i - REACH):i + REACH + 1].min() for i in range(len(w))])
+    reach = round(REACH * fps)
+    near = np.array([w[max(0, i - reach):i + reach + 1].min() for i in range(len(w))])
     return ''.join(str(int(round(x * 9))) for x in near)
 
 
@@ -76,7 +77,7 @@ def measure(video, manifest):
     poses = [mt.Pose(*p) for p in track['frames']]
     if len(frames) != len(poses):
         raise ValueError(f'{Path(video).name}: {len(frames)} frames but {len(poses)} tracked poses')
-    return {name: weights(d, *THRESHOLDS[name]) for name, d in differences(frames, poses, reference, center).items()}
+    return {name: weights(d, *THRESHOLDS[name], track['fps']) for name, d in differences(frames, poses, reference, center).items()}
 
 
 def main():

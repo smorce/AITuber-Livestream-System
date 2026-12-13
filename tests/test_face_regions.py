@@ -30,6 +30,12 @@ def test_a_hand_over_the_chest_is_measured_as_covered():
 def test_weights_become_digits_and_fade_out_around_covered_frames():
     text = fr.weights([0] * 10 + [99] + [0] * 10, 18, 40)
     assert len(text) == 21 and text[0] == '9' and text[10] == '0'
-    # 隠れるコマの前後 REACH コマも0にして、手が来る前に動きを止める
-    assert set(text[10 - fr.REACH:11 + fr.REACH]) == {'0'} and text[10 - fr.REACH - 1] == '9'
+    # 隠れるコマの前後 REACH 秒（24fps で 3 コマ）も0にして、手が来る前に動きを止める
+    assert set(text[7:14]) == {'0'} and text[6] == '9'
     assert fr.weights([29], 18, 40)[0] in '45'
+
+
+def test_the_margin_around_covered_frames_is_the_same_time_at_any_frame_rate():
+    # 96fps の動画でも、24fps の 3 コマと同じ 0.125 秒（12 コマ）前から止める
+    text = fr.weights([0] * 20 + [99] + [0] * 20, 18, 40, fps=96)
+    assert set(text[8:33]) == {'0'} and text[7] == '9' and text[33] == '9'
