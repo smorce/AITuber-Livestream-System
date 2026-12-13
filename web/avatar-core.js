@@ -391,8 +391,8 @@
  // 間に合わない身ぶり（lateFor）は省く。着いたら、その身ぶりに戻る動画をすぐ流す（なければ VIDEO_SETTLE 秒止まって見せる）。待つ間は、今のキーフレームに戻る動画が収まれば流し、収まらなければ止める。
  function videoPlan(graph,duration,cues){
    const {clips,home,keyframes}=graph,length=route=>routeLength(clips,route);
-   const fitted=videoFit(graph,duration,cues);
-   if(fitted)return fitted;
+   const chained=videoChain(graph,duration,cues);
+   if(chained)return chained;
    const segments=[];
    let t=0,at=home,last=null,loops=0;
    const push=(clip,start,end,offset,hold,rate=1)=>{
@@ -446,29 +446,136 @@
    if(t<duration)wait(duration);
    return segments;
  }
- // 使う範囲（in/out 秒）を測った動画で、話し始めの身ぶり1つだけの発話を止めずにつなぐ速さ。
- // 入りは VIDEO_FIT_ENTRY 倍の間、しゃべり待ちは VIDEO_FIT_LOOP 倍の間で話し終わりまでを埋め、戻りは話し終わりから VIDEO_FIT_RETURN 倍で流す。
- const VIDEO_FIT_ENTRY=[1.08,1.12],VIDEO_FIT_LOOP=[.9,1.1],VIDEO_FIT_RETURN=1.15;
+ // ---- しゃべり待ち動画でつなぐ予定（どのキーフレームにも、そこに戻る動画があるとき）----
+ // 身ぶりの間は、移る動画（VIDEO_FIT_TRAVEL 倍の間）と、着いた身ぶりのしゃべり待ち動画（VIDEO_FIT_LOOP 倍の間、0本以上）で止めずに埋める。
+ // 動画は使う範囲（in/out）だけ流す。最後の身ぶりは話し終わりの VIDEO_FIT_TAILS 秒後（なるべく VIDEO_FIT_TAIL 秒後）まで動き続け
+ // （すぐ戻らず余韻を見せる）、それから VIDEO_FIT_RETURN 倍で正面へ戻る。身ぶりは言葉の時刻の VIDEO_FIT_EARLY 秒前から
+ // VIDEO_FIT_LATE 秒後（次のタグに間に合う範囲）までに着ける。着けない身ぶりは省く。
+ // 速さが 1 から離れるほど・遅れるほど高くつく点数が最も低い並びを、着く時刻を VIDEO_FIT_STEP 秒刻みで試して選ぶ。
+ const VIDEO_FIT_TRAVEL=[.8,1.4],VIDEO_FIT_LOOP=[.8,1.1],VIDEO_FIT_RETURN=1.15,VIDEO_FIT_TAIL=.55,VIDEO_FIT_TAILS=[.5,1];
+ const VIDEO_FIT_EARLY=.3,VIDEO_FIT_LATE=2.5,VIDEO_FIT_STEP=.1,VIDEO_FIT_SKIP=15;
+ // 速さの加減速：区間の境目の前後 VIDEO_FIT_EASE 秒で、前後の区間の速さの間を直線で変える（境目で速さが跳ばない）。
+ // 最初は待機動画と同じ等速から始め、最後は等速で終える。どの瞬間の速さも VIDEO_FIT_RATE の間に収める。
+ const VIDEO_FIT_EASE=.4,VIDEO_FIT_RATE=[.7,1.5];
+ // 最後のしゃべり待ちだけは、戻り始めを余韻の時間に入れるため、この間の速さまで許す。
+ const VIDEO_FIT_LAST=[.7,1.2];
  const span=c=>(c.out??c.duration)-(c.in??0);
- // 待機から直通の入り → その身ぶりに戻る動画のうち使う範囲が最も長いもの（in/out を測ってあるものだけ）→ 直通の戻り、の3本。
- // 身ぶりが1つで、入りが言葉の時刻より後に着き（話し始めの身ぶり）、速さが範囲に収まるときだけ。合わなければ null。
- function videoFit(graph,duration,cues){
+ const rateCost=r=>4*(r-1)**2;
+ // start〜end に、動画の中を distance 秒ぶん進む区間。速さは from から始まり to で終わり、間は一定（rate）。
+ // 一定の部分の速さが VIDEO_FIT_RATE を外れるときは、加減速の時間を短くして収める（境目の速さは変えない）。
+ function eased(clip,start,end,offset,distance,from,to){
+   let time=Math.min(VIDEO_FIT_EASE,(end-start)/3),rate;
+   for(;;){
+     rate=(distance-(from+to)*time/2)/(end-start-time);
+     if(rate>=VIDEO_FIT_RATE[0]&&rate<=VIDEO_FIT_RATE[1]||time<.02)break;
+     time/=2;
+   }
+   return {clip,start,end,offset,hold:false,rate,ease:{from,to,time}};
+ }
+ // キーフレーム at で待つ間に流す、しゃべり待ち動画の並び（span は使う範囲の合計）。同じ動画が続かないよう順に回す。
+ function fillers(clips,at,limit){
+   const loops=clips.map((c,i)=>i).filter(i=>clips[i].from===at&&clips[i].to===at).sort((a,b)=>span(clips[b])-span(clips[a]));
+   const out=[{seq:[],span:0}];
+   for(let first=0;first<loops.length;first++){
+     const seq=[];let total=0;
+     while(total<limit){const i=loops[(first+seq.length)%loops.length];seq.push(i);total+=span(clips[i]);out.push({seq:[...seq],span:total});}
+   }
+   return out;
+ }
+ // gap 秒を、しゃべり待ち（使う範囲の合計 wait 秒）と移る動画（使う範囲の合計 move 秒）で埋める分け方。埋められなければ null。
+ function split(gap,move,wait){
+   const lo=Math.max(move/VIDEO_FIT_TRAVEL[1],wait?gap-wait/VIDEO_FIT_LOOP[0]:gap),hi=Math.min(move/VIDEO_FIT_TRAVEL[0],wait?gap-wait/VIDEO_FIT_LOOP[1]:gap);
+   if(lo>hi+1e-9)return null;
+   let best=null;
+   for(let k=0;k<=6;k++){
+     const travel=lo+(hi-lo)*k/6,cost=rateCost(move/travel)+(wait?rateCost(wait/(gap-travel)):0);
+     if(!best||cost<best.cost)best={travel,cost};
+   }
+   return best;
+ }
+ function videoChain(graph,duration,cues){
    const {clips,home,keyframes}=graph;
-   if(cues.length!==1||(keyframes[home]||[]).includes(cues[0].gesture))return null;
-   const route=videoRouteToTag(graph,home,cues[0].gesture);
-   if(!route||route.length!==1)return null;
-   const entry=route[0],at=clips[entry].to,back=videoRoute(clips,at,home);
-   const loops=clips.map((c,i)=>i).filter(i=>clips[i].from===at&&clips[i].to===at&&clips[i].in!==undefined&&clips[i].out!==undefined);
-   if(!back||back.length!==1||!loops.length)return null;
-   const loop=loops.reduce((a,b)=>span(clips[b])>span(clips[a])?b:a),into=span(clips[entry]),talk=span(clips[loop]);
-   const entryRate=Math.min(VIDEO_FIT_ENTRY[1],Math.max(VIDEO_FIT_ENTRY[0],into/Math.max(duration-talk,1e-9)));
-   const arrive=into/entryRate,loopRate=talk/(duration-arrive);
-   if(cues[0].anchor>arrive||!(loopRate>=VIDEO_FIT_LOOP[0]&&loopRate<=VIDEO_FIT_LOOP[1]))return null;
-   return [
-     {clip:entry,start:0,end:arrive,offset:clips[entry].in??0,hold:false,rate:entryRate},
-     {clip:loop,start:arrive,end:duration,offset:clips[loop].in,hold:false,rate:loopRate},
-     {clip:back[0],start:duration,end:duration+span(clips[back[0]])/VIDEO_FIT_RETURN,offset:clips[back[0]].in??0,hold:false,rate:VIDEO_FIT_RETURN},
-   ];
+   if(Object.keys(keyframes).some(k=>!clips.some(c=>c.from===k&&c.to===k)))return null;
+   const sorted=[...cues].sort((a,b)=>a.anchor-b.anchor),fills={},fillOf=k=>fills[k]??=fillers(clips,k,duration+4);
+   let states=[{time:0,at:home,cost:0,steps:[]}];
+   for(const [i,cue] of sorted.entries()){
+     const next=new Map(),keep=(key,state)=>{if(!next.has(key)||state.cost<next.get(key).cost)next.set(key,state);};
+     const late=Math.min(VIDEO_FIT_LATE,lateFor(sorted,i,duration));
+     for(const s of states){
+       // 今の身ぶりのままでよいタグは数えない。行けない・間に合わない身ぶりは省ける（省くと高くつく）。
+       const here=(keyframes[s.at]||[]).includes(cue.gesture),route=here?null:videoRouteToTag(graph,s.at,cue.gesture);
+       keep(s.at+'|'+s.time.toFixed(3),{...s,cost:s.cost+(here||!route?0:VIDEO_FIT_SKIP)});
+       if(!route)continue;
+       const move=route.reduce((t,c)=>t+span(clips[c]),0),to=clips[route[route.length-1]].to,soonest=s.time+move/VIDEO_FIT_TRAVEL[1];
+       const times=[];
+       for(let k=-Math.round(VIDEO_FIT_EARLY/VIDEO_FIT_STEP);k*VIDEO_FIT_STEP<=late+1e-9;k++)times.push(cue.anchor+k*VIDEO_FIT_STEP);
+       if(soonest>cue.anchor-VIDEO_FIT_EARLY&&soonest<cue.anchor+late)times.push(soonest);
+       for(const arrive of times){
+         if(arrive<soonest-1e-9)continue;
+         const timing=.2*Math.max(0,arrive-cue.anchor)**2+.5*Math.max(0,cue.anchor-arrive)**2;
+         for(const fill of fillOf(s.at)){
+           const part=split(arrive-s.time,move,fill.span);
+           if(part)keep(to+'|'+arrive.toFixed(3),{time:arrive,at:to,cost:s.cost+part.cost+timing,
+             steps:[...s.steps,{seq:fill.seq,wait:arrive-s.time-part.travel,route,travel:part.travel}]});
+         }
+       }
+     }
+     states=[...next.values()];
+   }
+   // 最後：正面のままなら話し終わりまでしゃべり待ちを等速で流す（途中で待機動画へ切り替わるので、動画の終わりまで延ばさない）。
+   // 身ぶりにいるなら、話し終わりの後まで動き続けてから戻る。
+   let best=null;
+   for(const s of states){
+     if(s.at===home){if(!best||s.cost<best.cost)best={...s,last:null};continue;}
+     const back=videoRoute(clips,s.at,home);
+     if(!back)continue;
+     const target=duration+VIDEO_FIT_TAIL,[lo,hi]=VIDEO_FIT_TAILS.map(x=>duration+x),ends=[target];
+     for(let x=lo;x<=hi+1e-9;x+=.05)ends.push(x);
+     for(const fill of fillOf(s.at)){
+       const options=fill.span?[...ends,...VIDEO_FIT_LAST.map(rate=>s.time+fill.span/rate)].map(x=>({x,rate:fill.span/(x-s.time)}))
+         :[{x:s.time,rate:1}];
+       for(const o of options){
+         // 戻り始めは必ず余韻の時間（VIDEO_FIT_TAILS）に入れる。入れられない身ぶりは省く（短い発話で間に合わない身ぶりなど）。
+         if(o.x<lo-1e-9||o.x>hi+1e-9)continue;
+         // 収めるために、最後のしゃべり待ちは VIDEO_FIT_LAST の間で少し遅く・速くしてよい（高くつく）。
+         if(fill.span&&!(o.x>s.time&&o.rate>=VIDEO_FIT_LAST[0]-1e-9&&o.rate<=VIDEO_FIT_LAST[1]+1e-9))continue;
+         const extra=fill.span?(o.rate<VIDEO_FIT_LOOP[0]-1e-9||o.rate>VIDEO_FIT_LOOP[1]+1e-9?3:0):10;
+         const cost=s.cost+extra+(fill.span?rateCost(o.rate):0)+40*(o.x-target)**2;
+         if(!best||cost<best.cost)best={...s,cost,last:{seq:fill.seq,wait:o.x-s.time,route:back,travel:back.reduce((t,c)=>t+span(clips[c]),0)/VIDEO_FIT_RETURN}};
+       }
+     }
+   }
+   if(!best)return null;
+   // 区間（動画1本ずつ）にして、速さの境目をならす。
+   const pieces=[];
+   const steps=best.last?[...best.steps,best.last]:best.steps;
+   for(const step of steps){
+     const total=step.seq.reduce((t,i)=>t+span(clips[i]),0);
+     for(const i of step.seq)pieces.push({clip:i,distance:span(clips[i]),time:step.wait*span(clips[i])/total});
+     const move=step.route.reduce((t,c)=>t+span(clips[c]),0);
+     for(const i of step.route)pieces.push({clip:i,distance:span(clips[i]),time:step.travel*span(clips[i])/move});
+   }
+   if(!best.last){
+     let t=best.time,k=0;const order=clips.map((c,i)=>i).filter(i=>clips[i].from===home&&clips[i].to===home).sort((a,b)=>span(clips[b])-span(clips[a]));
+     while(t<duration-1e-9){const i=order[k++%order.length],d=Math.min(span(clips[i]),duration-t);pieces.push({clip:i,distance:d,time:d});t+=d;}
+   }
+   const segments=[];let t=0;
+   const rateOf=p=>p.distance/p.time;
+   pieces.forEach((p,k)=>{
+     const from=k?(rateOf(pieces[k-1])+rateOf(p))/2:1,to=k<pieces.length-1?(rateOf(p)+rateOf(pieces[k+1]))/2:1;
+     segments.push(eased(p.clip,t,t+p.time,clips[p.clip].in??0,p.distance,from,to));t+=p.time;
+   });
+   return segments;
+ }
+ // 1回の発話の、話し始めの遅れ lead と動画の予定（予定の時刻 0 は音声の lead 秒前）。
+ // 遅らせても身ぶりがすべて省かれたなら、遅らせる意味がないので、遅らせずに元の長さで立て直す。
+ function videoSpeech(graph,cues,duration){
+   const lead=videoLead(graph,cues,duration);
+   if(lead>0){
+     const plan=videoPlan(graph,duration+lead,cues.map(c=>({...c,anchor:c.anchor+lead})));
+     if(plan.some(s=>graph.clips[s.clip].to!==graph.home))return {lead,plan};
+   }
+   return {lead:0,plan:videoPlan(graph,duration,cues)};
  }
  // 途中から流し始める動画と位置（切り替えの瞬間に飛ぶと待たされるので、前もって合わせておく）。止めるコマは除く。
  function videoPreseeks(segments){
@@ -481,9 +588,53 @@
  // 予定の時刻 t に出す動画と、その中の時刻・速さ。
  function videoAt(segments,t){
    const s=segments.find(s=>t<s.end)||segments[segments.length-1],rate=s.rate??1;
+   if(s.ease){const {time,rate:now}=easedAt(s,Math.max(0,Math.min(t,s.end)-s.start));return {clip:s.clip,time:s.offset+time,hold:false,rate:now};}
    return {clip:s.clip,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
  }
- const api={videoRoute,videoPlan,videoAt,videoLead,videoPreseeks,videoSkipsIn,VIDEO_FIT_ENTRY,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ // 加減速する区間の、始めから u 秒の時点の速さと、それまでに進んだ動画の中の秒（速さの積分）。
+ function easedAt(s,u){
+   const {from,to,time:a}=s.ease,rate=s.rate,length=s.end-s.start,head=(from+rate)/2*a;
+   if(u<a)return {rate:from+(rate-from)*u/a,time:from*u+(rate-from)*u*u/(2*a)};
+   if(u<=length-a)return {rate,time:head+rate*(u-a)};
+   const v=u-(length-a);
+   return {rate:rate+(to-rate)*v/a,time:head+rate*(length-2*a)+rate*v+(to-rate)*v*v/(2*a)};
+ }
+ // ---- 動画の上の顔と胸の動き ----
+ // あごの開き（0〜1）：口の形ごとの開き × 声の開き幅。コマの間は二項フィルター（前後3コマ）で中心をそろえてならし、音声とずらさない。
+ const JAW={a:1,o:.8,e:.6,u:.45,i:.4,half:.35,closed:0};
+ function jawTrack(shapes,openings){
+   let jaw=shapes.map((shape,i)=>(JAW[shape]??0)*Math.min(1,openings?.[i]??1));
+   for(let pass=0;pass<3;pass++)jaw=jaw.map((v,i)=>(jaw[Math.max(0,i-1)]+2*v+jaw[Math.min(jaw.length-1,i+1)])/4);
+   return jaw;
+ }
+ function jawAt(jaw,position){
+   if(!jaw?.length||!(position>=0))return 0;
+   const f=Math.min(jaw.length-1,Math.max(0,position*SHAPE_RATE-.5)),i=Math.floor(f),next=jaw[Math.min(i+1,jaw.length-1)];
+   return jaw[i]+(next-jaw[i])*(f-i);
+ }
+ // 胸の呼吸：服の中だけを上下させる量（画素）。予定の始めから MOTION_IN 秒で大きくし、終わりの MOTION_OUT 秒前から小さくして、
+ // 待機動画と切り替わる瞬間は動画のままの絵にする。
+ const VIDEO_BREATH_PX=1.2;
+ function videoBreath(t,end){
+   const amount=Math.max(0,Math.min(1,t/MOTION_IN,(end-t)/MOTION_OUT));
+   return VIDEO_BREATH_PX*amount*(1-Math.cos(2*Math.PI*t/BREATH_PERIOD))/2;
+ }
+ // 口の位置（mouthPoseAt）から、口の枠の中心を原点とする位置 (u, v)（基準の絵の画素）を、画面の位置にする。
+ function faceSpot(pose,u,v){
+   const r=pose.angle*Math.PI/180,c=Math.cos(r)*pose.scale,s=Math.sin(r)*pose.scale;
+   return {x:pose.x+c*u-s*v,y:pose.y+s*u+c*v};
+ }
+ // あご・胸が手で隠れていない度合い（0〜1）。tools/face_regions.py が動画のコマごとに測った 0〜9 の文字列から引く。
+ // 測っていない動画は動かさない（0）。
+ function faceWeights(clip,time){
+   const at=text=>{
+     if(!text?.length)return 0;
+     const f=Math.min(text.length-1,Math.max(0,time*(clip.fps||24))),i=Math.floor(f),a=+text[i],b=+text[Math.min(i+1,text.length-1)];
+     return (a+(b-a)*(f-i))/9;
+   };
+   return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
+ }
+ const api={videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

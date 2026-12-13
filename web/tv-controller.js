@@ -1,7 +1,7 @@
 'use strict';
 // 既存エディターの描画・位置設定を利用し、再生だけを一元管理する。
 (function(){
- const {PlaybackState,chooseIdle}=AITuberPlayback;
+ const {PlaybackState,chooseIdle,schedulerStalled}=AITuberPlayback;
  const names=['待機A：髪に触れて微笑むロゼ.mp4','待機B：考えながら襟元を整えるロゼ.mp4','待機C：作業中のロゼ.mp4'];
  const clips=[idleVideo];
  const failed=new Set();
@@ -12,7 +12,7 @@
  let previous=0,custom=false,socket=null,owner=false,generation=0,loading=null;
  let cfg={flag_lead:.3,audio_lead:.15,off_lead:.2,max_idle_overlap:.3};
  let machine=new PlaybackState(cfg),context=null,source=null,buffer=null;
- let startedAt=0,overlapAt=0,lastTick=performance.now(),heartbeatAt=0,lastReady=null,guardTimer=null,internalSeekUntil=0;
+ let startedAt=0,overlapAt=0,lastTick=performance.now(),lastAudioTick=0,hitches=0,heartbeatAt=0,lastReady=null,guardTimer=null,internalSeekUntil=0;
  const seen=new Set();
  let generated=false,generatedStarted=false,activeEvent=null;
  // 静止画アバター：avatarSpeechは準備済み・再生中の発話、avatarCharacterは表示中のキャラクター。
@@ -35,6 +35,8 @@
  function send(event){if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify(event));}
  function setFlag(value){speechFlag=value;machine.flag=value;$('speechFlag').checked=value;updateSpeechUI();}
  function audioContext(){context??=new AudioContext();return context;}
+ // 再生開始より前の間隔（準備中の重い処理など）を停止判定に数えないよう、計測を開始時点から始める。
+ function startMachine(){machine.start();lastTick=performance.now();lastAudioTick=context?.currentTime??0;hitches=0;}
  function remaining(clip){return Number.isFinite(clip.duration)?Math.max(0,(clip.duration-clip.currentTime)/clip.playbackRate):Infinity;}
  function stopSource(){if(source){source.onended=null;try{source.stop();}catch{}source.disconnect();source=null;}clearTimeout(guardTimer);guardTimer=null;buffer=null;}
  function cancel(reason='cancelled',notify=true,message){
@@ -134,7 +136,7 @@
    if(loading!==event||generation!==event.generation)return;
    if(!ready())throw new Error('TV is not ready for playback');
    avatarCharacter=character;avatarSpeech=AITuberAvatarPlayer.speech(character,event.gestures||[],decoded);
-   AITuberAvatarPlayer.warm(character,video);
+   AITuberAvatarPlayer.warm(character,video,avatarSpeech);
    buffer=decoded;machine.prepare(event.id,decoded.duration);loading=null;
    status('● 音声準備完了：待機動画の終端を待機');
  }
@@ -144,7 +146,7 @@
    source=context.createBufferSource();source.buffer=buffer;source.connect(context.destination);
    avatarSpeech.audioStart=context.currentTime+AVATAR_RENDER_DELAY+avatarSpeech.lead;
    source.start(avatarSpeech.audioStart);
-   machine.start();setFlag(true);avatarVisible=true;avatarFade={direction:'in',start:performance.now()/1000,video};
+   startMachine();setFlag(true);avatarVisible=true;avatarFade={direction:'in',start:performance.now()/1000,video};
    for(const clip of videos)clip.muted=true;
    send({type:'started',id,generation});
  }
@@ -172,16 +174,21 @@
    if(!buffer||(!ready()&&!video.ended)){fail('Playback readiness lost');return;}
    const id=machine.id;
    source=audioContext().createBufferSource();source.buffer=buffer;source.connect(context.destination);
-   startedAt=context.currentTime;overlapAt=performance.now();machine.start();setFlag(true);
+   startedAt=context.currentTime;overlapAt=performance.now();startMachine();setFlag(true);
    source.onended=()=>{if(machine.id===id){machine.audioEnded(id);setFlag(false);send({type:'audio_ended',id,generation});if(video===speechVideo)clearTimeout(guardTimer);}};
    source.start();send({type:'started',id,generation});
    for(const clip of videos)clip.muted=true;
    guardTimer=setTimeout(()=>{if(machine.id===id&&video!==speechVideo)fail('Speech video transition timeout');},cfg.max_idle_overlap*1000);
  }
  function tick(){
-   const now=performance.now();
-   if(machine.id&&machine.phase==='playing'&&now-lastTick>300){fail('Playback scheduler stalled');}
-   lastTick=now;
+   const now=performance.now(),audioNow=context?.currentTime??0;
+   // アバターは音声時計が進んでいれば短い引っかかりを許し、次の描画でavatarPositionから位置を合わせ直す。
+   if(machine.id&&machine.phase==='playing'){
+     const gap=now-lastTick;
+     if(schedulerStalled(gap,(audioNow-lastAudioTick)*1000,{avatar:!!avatarSpeech}))fail('Playback scheduler stalled');
+     else if(gap>300)hitches++;
+   }
+   lastTick=now;lastAudioTick=audioNow;
    if(owner&&heartbeatAt&&now-heartbeatAt>2500&&(machine.id||loading))fail('Playback connection timed out');
    if(generated&&video!==speechVideo&&!machine.id&&!loading&&!pendingTransition)restoreSpeech();
    // 次の待機動画が動き出したら、アバターを薄くしながら動画へ戻す（消すのはavatarFrame）。
@@ -239,7 +246,7 @@
      if(!clips.includes(which)||custom)return false;
      if(machine.id&&machine.phase==='prepared'&&avatarSpeech){startAvatar();return true;}
      if(machine.id&&machine.phase==='prepared'&&generated){
-       machine.start();setFlag(true);generatedStarted=true;overlapAt=performance.now();speechVideo.muted=false;
+       startMachine();setFlag(true);generatedStarted=true;overlapAt=performance.now();speechVideo.muted=false;
        switchVideo(speechVideo);
        send({type:'started',id:machine.id,generation});
        guardTimer=setTimeout(()=>{if(machine.id&&video!==speechVideo)fail('Generated video transition timeout');},cfg.max_idle_overlap*1000);
@@ -253,7 +260,7 @@
    },
    cancel,
    avatarFrame,
-   snapshot(){return {phase:machine.phase,id:machine.id,mode:avatarSpeech?'avatar':generated?'lipsync':'fixed',owner,generation,flag:speechFlag,clip:avatarVisible?'avatar':video===speechVideo?'D':names[clips.indexOf(video)],device:context?.state,avatar:avatarVisible?lastAvatarState:null};}
+   snapshot(){return {phase:machine.phase,id:machine.id,mode:avatarSpeech?'avatar':generated?'lipsync':'fixed',owner,generation,flag:speechFlag,clip:avatarVisible?'avatar':video===speechVideo?'D':names[clips.indexOf(video)],device:context?.state,hitches,avatar:avatarVisible?lastAvatarState:null};}
  };
  function connect(){
    autoClaimed=false;

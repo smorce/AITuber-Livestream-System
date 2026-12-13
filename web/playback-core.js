@@ -15,6 +15,14 @@
    shouldOff(audioRemaining,clipRemaining){return audioRemaining<=this.config.off_lead&&clipRemaining>audioRemaining+.05;}
    cancel(){this.id=null;this.phase='idle';this.flag=false;this.done=true;}
  }
- const api={PlaybackState,chooseIdle};
+ // 再生中の定期処理の間隔（gapMs）が空きすぎたかを判定する。
+ // アバターは毎フレーム音声の出力時刻から絵を決め直すため、音声時計（audioAdvanceMs）が
+ // 間隔の半分以上進んでいる短い引っかかりは許す。音声時計が止まっている、または長い停止は止める。
+ function schedulerStalled(gapMs,audioAdvanceMs,{avatar=false,limit=300,avatarLimit=1500}={}){
+   if(gapMs<=limit)return false;
+   if(!avatar||gapMs>avatarLimit)return true;
+   return !(audioAdvanceMs>=gapMs*.5);
+ }
+ const api={PlaybackState,chooseIdle,schedulerStalled};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberPlayback=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

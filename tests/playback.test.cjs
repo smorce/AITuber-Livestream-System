@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {PlaybackState,chooseIdle}=require('../web/playback-core.js');
+const {PlaybackState,chooseIdle,schedulerStalled}=require('../web/playback-core.js');
 
 test('待機素材を連続選択しない',()=>{
  for(let i=0;i<100;i++)assert.notEqual(chooseIdle([0,1,2],1),1);
@@ -36,4 +36,23 @@ test('D終端と音声終了の前後200msでも早期待機を防ぐ',()=>{
    s.audioEnded();assert.equal(s.canIdle(),true);
   }
  }
+});
+test('300ms以下の間隔は停止扱いにしない',()=>{
+ assert.equal(schedulerStalled(300,0),false);
+ assert.equal(schedulerStalled(300,0,{avatar:true}),false);
+});
+test('固定D・リップシンクでは300msを超えた間隔を停止とみなす',()=>{
+ assert.equal(schedulerStalled(301,301),true);
+});
+test('アバターでは音声時計が進んでいる短い引っかかりを許す',()=>{
+ assert.equal(schedulerStalled(800,790,{avatar:true}),false);
+ assert.equal(schedulerStalled(1500,750,{avatar:true}),false);
+});
+test('アバターでも音声時計が止まっていれば停止とみなす',()=>{
+ assert.equal(schedulerStalled(800,0,{avatar:true}),true);
+ assert.equal(schedulerStalled(800,399,{avatar:true}),true);
+ assert.equal(schedulerStalled(800,NaN,{avatar:true}),true);
+});
+test('アバターでも長い停止は止める',()=>{
+ assert.equal(schedulerStalled(1501,1501,{avatar:true}),true);
 });

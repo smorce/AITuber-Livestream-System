@@ -7,6 +7,8 @@
 フォルダーに置くもの:
 - `開始→終了.mp4`（同じ組を複数置くときは `開始→終了_2.mp4` のように _ 以降を付ける）
 - `clip_table.json`: {"home": 正面のキーフレーム名, "keyframes": {キーフレーム名: [タグ, ...]}, "mouths": {口の形: 絵}}
+  （任意）"timing": {動画名: {"in": 最初に使うコマ, "out": 最後に使うコマ}}。コマは 0 から数え、どちらも省ける。
+  動画の始めと終わりの止まっている部分を飛ばすのに使う（videos.json では in/out の秒になる）。
 
 各動画の口の位置は tools/mouth_track.py で求め、`<動画名>.track.json` に保存して使い回す（動画より新しければ求め直さない）。
 """
@@ -50,10 +52,26 @@ def track_of(video, analyze):
     return track
 
 
+def timing_of(name, timing, count, fps):
+    """測ったコマ（in・out。out はそのコマまで含む）を、動画の中の秒にする。"""
+    if not timing:
+        return {}
+    first, last = timing.get('in', 0), timing.get('out', count - 1)
+    if not 0 <= first < last < count:
+        raise ValueError(f'timing for {name} is out of range: in={first}, out={last}, frames={count}')
+    seconds = {}
+    if 'in' in timing:
+        seconds['in'] = round(first / fps, 4)
+    if 'out' in timing:
+        seconds['out'] = round((last + 1) / fps, 4)
+    return seconds
+
+
 def build(folder, analyze):
     folder = Path(folder)
     table = json.loads((folder / 'clip_table.json').read_text(encoding='utf-8'))
     known = table['keyframes']
+    timings = table.get('timing', {})
     clips, warnings = [], []
     for video in sorted(folder.glob('*.mp4')):
         start, end = parse_name(video.name)
@@ -62,7 +80,14 @@ def build(folder, analyze):
                 warnings.append(f'{video.name}: キーフレーム「{name}」が clip_table.json にありません')
         track = track_of(video, analyze)
         clips.append({'file': video.name, 'from': start, 'to': end, 'duration': round(len(track['frames']) / track['fps'], 4),
-                      'fps': track['fps'], 'frames': track['frames']})
+                      'fps': track['fps'], 'frames': track['frames'],
+                      **timing_of(video.name, timings.get(video.name, {}), len(track['frames']), track['fps'])})
+        # あご・胸が隠れていない度合い（tools/face_regions.py が測ったもの）があれば入れる。
+        face = video.with_name(video.stem + '.face.json')
+        if face.exists():
+            clips[-1]['face'] = json.loads(face.read_text(encoding='utf-8'))
+    names = {c['file'] for c in clips}
+    warnings += [f'{name}: timing is given for a clip that does not exist' for name in timings if name not in names]
     return {'home': table['home'], 'keyframes': known, 'mouths': table.get('mouths', {}), 'clips': clips}, warnings
 
 

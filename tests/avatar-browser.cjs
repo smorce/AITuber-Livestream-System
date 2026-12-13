@@ -23,6 +23,8 @@ test('静止画アバター：身ぶりが音声より先に出て、口が音�
    const page=await browser.newPage();const messages=[],errors=[];let peer,audioRequests=0;
    page.on('pageerror',error=>errors.push(error.message));
    await page.route('**/api/audio/*',route=>{audioRequests++;return route.fulfill({contentType:'audio/wav',body:audio});});
+   // 静止画で話す場合を確かめるので、本物の manifest からキーフレーム動画（videos）だけ外して渡す。
+   await page.route('**/avatar/rose/manifest.json',async route=>{const response=await route.fetch();const manifest=await response.json();delete manifest.videos;await route.fulfill({response,json:manifest});});
    if(scenario==='missing-asset')await page.route('**/avatar/rose/mouth_open.png',route=>route.fulfill({status:404,body:''}));
    await page.routeWebSocket('**/ws?*',ws=>{
     peer=ws;ws.onMessage(raw=>{const event=JSON.parse(raw);messages.push(event);if(event.type==='ping')ws.send(JSON.stringify({type:'pong'}));});
@@ -93,6 +95,43 @@ test('静止画アバター：身ぶりが音声より先に出て、口が音�
  }finally{await browser.close();}
 });
 
+
+test('動画アバターの描画が一時的に遅れても音声の位置に追いつき、最後まで一度だけ再生する',async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,args:['--autoplay-policy=no-user-gesture-required']});
+ try{
+   const page=await browser.newPage(),messages=[];
+   let peer;
+   await page.route('**/api/audio/*',route=>route.fulfill({contentType:'audio/wav',body:wav([[2,-15]])}));
+   await page.routeWebSocket('**/ws?*',ws=>{
+     peer=ws;
+     ws.onMessage(raw=>{
+       const event=JSON.parse(raw);
+       if(event.type==='ping')ws.send(JSON.stringify({type:'pong'}));
+       if(event.id==='hitch')messages.push(event);
+     });
+     ws.send(JSON.stringify({type:'hello',owner:true,generation:0,flag_lead:.3,audio_lead:.15,off_lead:.2,max_idle_overlap:.3}));
+   });
+   await page.goto(base+'/'+encodeURIComponent('ブラウン管TV_配信プラットフォーム.html'));
+   await page.waitForFunction(()=>window.AITuberTV?.snapshot().device==='running'&&videos.every(v=>v.readyState>=2));
+   await page.evaluate(()=>{video.currentTime=video.duration-2;});
+   await page.waitForFunction(()=>!video.seeking);
+   peer.send(JSON.stringify({type:'utterance',id:'hitch',generation:0,mode:'avatar',url:'/api/audio/hitch',manifest:'/avatar/rose/manifest.json',gestures:[]}));
+   await page.waitForFunction(()=>AITuberTV.snapshot().avatar?.position>.15);
+   const position=await page.evaluate(()=>{
+     const before=AITuberTV.snapshot().avatar.position;
+     // メインスレッドだけを止め、Web Audio が再生を続けられる状況を作る。
+     const until=performance.now()+450;
+     while(performance.now()<until){}
+     return before;
+   });
+   await page.waitForFunction(t=>!AITuberTV.snapshot().id||AITuberTV.snapshot().avatar?.position>t+.35,position);
+   const resumed=await page.evaluate(()=>AITuberTV.snapshot());
+   await page.waitForFunction(()=>!AITuberTV.snapshot().id);
+   assert.deepEqual(messages.map(m=>m.type),['started','audio_ended','ended'],JSON.stringify(messages));
+   assert.equal(resumed.phase,'playing');
+   assert.ok(resumed.avatar.position>position+.35);
+ }finally{await browser.close();}
+});
 
 test('基準音声の強弱が同じ口の絵にも反映され、動画のシーク中も口が動く',async()=>{
  const fs=require('node:fs'),path=require('node:path');

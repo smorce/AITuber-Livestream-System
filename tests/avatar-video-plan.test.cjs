@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {videoRoute,videoPlan,videoAt,videoLead,videoPreseeks,videoSkipsIn,VIDEO_LATE,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,VIDEO_HOP,VIDEO_FIT_ENTRY,VIDEO_FIT_RETURN}=require('../web/avatar-core.js');
+const {videoRoute,videoPlan,videoAt,videoLead,videoPreseeks,videoSkipsIn,VIDEO_LATE,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,VIDEO_HOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_RATE,VIDEO_FIT_TAILS}=require('../web/avatar-core.js');
 
 // 動画は「開始のキーフレーム→終了のキーフレーム」。キーフレームごとに対応するタグを持つ。
 const clips=[
@@ -130,38 +130,39 @@ const fitClips=[
  {from:'照',to:'正面',duration:f(66),fps:24},
  {from:'正面',to:'正面',duration:4,fps:24},
 ];
-const fitGraph={home:'正面',keyframes:{'正面':[],'照':['shy'],'強調':['emphasis']},clips:[...fitClips,{from:'正面',to:'強調',duration:2,fps:24},{from:'強調',to:'正面',duration:2,fps:24}]};
+const fitGraph={home:'正面',keyframes:{'正面':[],'照':['shy'],'強調':['emphasis']},clips:[...fitClips,{from:'正面',to:'強調',duration:2,fps:24},{from:'強調',to:'正面',duration:2,fps:24},{from:'強調',to:'強調',duration:3,fps:24}]};
 const untimed={...fitGraph,clips:fitGraph.clips.map(({in:_i,out:_o,...c})=>c)};
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,a+' != '+b);
 
-test('身ぶりが最初の1つだけで時間が合えば、入り・長いしゃべり待ち・戻りを止めずにつなぎ、戻りは話し終わりから流す',()=>{
+test('身ぶりが最初の1つだけで時間が合えば、入り・長いしゃべり待ち・戻りを止めずにつなぎ、話し終わりの VIDEO_FIT_TAIL 秒後から戻る',()=>{
  const lead=videoLead(fitGraph,[{gesture:'shy',anchor:0}],4.16),duration=4.16+lead;
  const plan=videoPlan(fitGraph,duration,[{gesture:'shy',anchor:lead}]);
  assert.deepEqual(plan.map(s=>[s.clip,s.hold,s.offset]),[[0,false,0],[2,false,f(11)],[3,false,0]]);
  const [entry,loop,back]=plan;
- assert.ok(entry.rate>=VIDEO_FIT_ENTRY[0]&&entry.rate<=VIDEO_FIT_ENTRY[1]);
- close(entry.start,0);close(entry.end,loop.start);close(loop.end,duration);close(back.start,duration);
- // 入りは使う範囲の終わり（out）で着き、しゃべり待ちは in〜out をほぼ等速で流す
+ close(entry.start,0);close(entry.end,loop.start);close(loop.end,duration+VIDEO_FIT_TAIL);close(back.start,loop.end);
+ close(back.end,back.start+f(66)/VIDEO_FIT_RETURN);
+ // 入りは使う範囲の終わり（out）で着き、しゃべり待ちは in〜out を流しきり、戻りは最後のコマまで
  close(videoAt(plan,entry.end-1e-9).time,f(66));
  close(videoAt(plan,loop.start).time,f(11));
  close(videoAt(plan,loop.end-1e-9).time,f(77));
- assert.ok(Math.abs(loop.rate-1)<.05,'loop rate '+loop.rate);
- // 戻りは決まった速さで、最後のコマまで
- assert.equal(back.rate,VIDEO_FIT_RETURN);
- close(back.end,duration+f(66)/VIDEO_FIT_RETURN);
+ close(videoAt(plan,back.end-1e-9).time,f(66));
  close(videoAt(plan,back.end+1).time,f(66));
 });
 
-test('時間が合わない・身ぶりが2つ以上・身ぶりが遅い・範囲を測っていないときは、これまでの予定のまま',()=>{
- const same=(duration,cues)=>assert.deepEqual(videoPlan(fitGraph,duration,cues),videoPlan(untimed,duration,cues));
- same(3,[{gesture:'shy',anchor:1}]);
- same(9,[{gesture:'shy',anchor:1}]);
- same(5.16,[{gesture:'shy',anchor:1},{gesture:'emphasis',anchor:4}]);
- same(5.16,[{gesture:'shy',anchor:3}]);
- same(5.16,[{gesture:'emphasis',anchor:1}]);
- assert.ok(!videoPlan(untimed,5.16,[{gesture:'shy',anchor:1}]).some(s=>s.offset>0&&!s.hold));
- // 話し始めの遅らせ方は変えない
- assert.equal(videoLead(fitGraph,[{gesture:'shy',anchor:0}],4.16),videoLead(untimed,[{gesture:'shy',anchor:0}],4.16));
+test('つないだ予定の速さは、待機動画と同じ等速で始まって終わり、区間の境目でもなめらかに変わる',()=>{
+ const plan=videoPlan(fitGraph,5.16,[{gesture:'shy',anchor:1}]),end=plan[2].end,step=1/240;
+ const near=(a,b,eps)=>assert.ok(Math.abs(a-b)<eps,a+' != '+b);
+ near(videoAt(plan,0).rate,1,1e-6);near(videoAt(plan,end-1e-9).rate,1,1e-6);
+ for(const seam of [plan[0].end,plan[1].end])near(videoAt(plan,seam-1e-7).rate,videoAt(plan,seam+1e-7).rate,1e-4);
+ let prev=videoAt(plan,0);
+ for(let t=step;t<end;t+=step){
+  const now=videoAt(plan,t);
+  assert.ok(now.rate>=VIDEO_FIT_RATE[0]&&now.rate<=VIDEO_FIT_RATE[1],'rate '+now.rate+' at '+t);
+  assert.ok(Math.abs(now.rate-prev.rate)<.01,'rate jumps at '+t);
+  // 動画の中の時刻は、その瞬間の速さで進む（速さと時刻がずれない）
+  if(now.clip===prev.clip)near(now.time-prev.time,(now.rate+prev.rate)/2*step,1e-4);
+  prev=now;
+ }
 });
 
 test('途中から流す動画は、前もってその位置へ合わせておく。止めるコマは数えない',()=>{
@@ -176,4 +177,63 @@ test('使う範囲より前のコマにいて、予定がその範囲に入っ�
  assert.equal(videoSkipsIn(loop,f(11)-.01,f(11)+.01),false);
  assert.equal(videoSkipsIn(loop,.1,.2),false);
  assert.equal(videoSkipsIn(fitClips[1],0,.3),false);
+});
+
+// どのキーフレームにもしゃべり待ち動画がある動画の組（実際の素材と同じ形）。
+const chainClips=[
+ {from:'正面',to:'正面',duration:5,fps:24,in:.8,out:4},
+ {from:'正面',to:'A',duration:2.5,fps:24,out:2.3},{from:'A',to:'正面',duration:2.5,fps:24},
+ {from:'A',to:'A',duration:2.3,fps:24,in:.4,out:2},{from:'A',to:'A',duration:4.4,fps:24,in:.45,out:3.2},
+ {from:'正面',to:'B',duration:2,fps:24},{from:'B',to:'正面',duration:2.2,fps:24},
+ {from:'A',to:'B',duration:2.4,fps:24},{from:'B',to:'A',duration:2.1,fps:24},
+ {from:'B',to:'B',duration:3,fps:24,in:.3,out:2.6},
+];
+const chainGraph={home:'正面',keyframes:{'正面':[],'A':['a'],'B':['b']},clips:chainClips};
+function chainCases(){
+ const out=[];
+ for(const d of [.6,1.5,2.5,3.4,4.16,5,6.5,8,12,20]){
+  out.push([d,[]]);
+  for(const g of ['a','b'])out.push([d,[{gesture:g,anchor:.26}]],[d,[{gesture:g,anchor:d*.48}]]);
+  out.push([d,[{gesture:'a',anchor:.26},{gesture:'b',anchor:d*.5}]],[d,[{gesture:'b',anchor:.26},{gesture:'a',anchor:d*.5}]]);
+ }
+ return out;
+}
+function planned(d,cues){
+ const lead=videoLead(chainGraph,cues,d),duration=d+lead;
+ return {duration,plan:videoPlan(chainGraph,duration,cues.map(c=>({...c,anchor:c.anchor+lead})))};
+}
+
+test('しゃべり待ち動画のある組では、長さや身ぶりの数によらず、止めずにつなぎ、速さも境目で跳ばない',()=>{
+ for(const [d,cues] of chainCases()){
+  const {duration,plan}=planned(d,cues),name=JSON.stringify([d,cues]);
+  assert.ok(plan.length&&plan[0].start===0&&plan.at(-1).end>=duration-1e-6,name);
+  assert.ok(plan.every(s=>!s.hold),'hold in '+name);
+  let at='正面';
+  plan.forEach((s,i)=>{
+   const c=chainClips[s.clip];
+   assert.equal(c.from,at,'path '+name);at=c.to;
+   if(i){close(s.start,plan[i-1].end);assert.ok(Math.abs(videoAt(plan,s.start-1e-7).rate-videoAt(plan,s.start+1e-7).rate)<.01,'rate jump '+name);}
+   for(let t=s.start;t<s.end;t+=.04){const r=videoAt(plan,t);assert.ok(r.rate>=VIDEO_FIT_RATE[0]&&r.rate<=VIDEO_FIT_RATE[1],'rate '+r.rate+' '+name);}
+  });
+  assert.equal(at,'正面',name);
+ }
+});
+
+test('最後の身ぶりは、話し終わりの後 VIDEO_FIT_TAILS 秒の間（なるべく VIDEO_FIT_TAIL 秒）まで動き続けてから戻る',()=>{
+ for(const [d,cues] of chainCases()){
+  if(!cues.length||d<2.5)continue;
+  const {duration,plan}=planned(d,cues),back=plan.at(-1);
+  if(chainClips[back.clip].from==='正面')continue;
+  const tail=back.start-duration;
+  assert.ok(tail>=VIDEO_FIT_TAILS[0]-1e-6&&tail<=VIDEO_FIT_TAILS[1]+1e-6,'tail '+tail+' '+JSON.stringify([d,cues]));
+ }
+ const {duration,plan}=planned(5,[{gesture:'a',anchor:.26}]);
+ close(plan.at(-1).start-duration,VIDEO_FIT_TAIL);
+});
+
+test('身ぶりは言葉の時刻の近くで着き、行けない身ぶりは身ぶりなしと同じにする',()=>{
+ const {plan}=planned(8,[{gesture:'b',anchor:4}]);
+ const arrive=plan.find(s=>chainClips[s.clip].to==='B').end;
+ assert.ok(arrive>=4-.3-1e-6&&arrive<=4+1.5,'arrive '+arrive);
+ assert.deepEqual(planned(6,[{gesture:'none',anchor:1}]).plan,planned(6,[]).plan);
 });

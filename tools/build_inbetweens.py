@@ -106,8 +106,11 @@ def main():
     args = parser.parse_args()
     out = Path(args.out)
     table_path = out / 'clip_table.json'
-    mouths = json.loads(table_path.read_text(encoding='utf-8')).get('mouths', {}) if table_path.exists() else {}
-    names, table = keyframe_table(args.keyframes, mouths)
+    old = json.loads(table_path.read_text(encoding='utf-8')) if table_path.exists() else {}
+    names, table = keyframe_table(args.keyframes, old.get('mouths', {}))
+    # 手で測った使う範囲（timing）は、表を作り直しても残す。
+    if 'timing' in old:
+        table['timing'] = old['timing']
     out.mkdir(parents=True, exist_ok=True)
     table_path.write_text(json.dumps(table, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
     written = convert(args.inbetweens, out, names, jobs=args.jobs)
