@@ -39,6 +39,7 @@ test('静止画アバター：身ぶりが音声より先に出て、口が音�
     await page.waitForFunction(()=>AITuberTV.snapshot().phase==='prepared'&&AITuberTV.snapshot().mode==='fixed',{},{timeout:10000});
     const fallback=messages.find(e=>e.type==='fallback');
     assert.match(fallback.message,/口 open/);
+    assert.equal(audioRequests,1);
     peer.send(JSON.stringify({type:'clear',generation:1}));
     await page.close();continue;
    }
@@ -95,6 +96,81 @@ test('静止画アバター：身ぶりが音声より先に出て、口が音�
  }finally{await browser.close();}
 });
 
+
+test('待機動画の切り替え中に音声の準備が終わっても、固定動画へ切り替えず一度だけ再生する',async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,args:['--autoplay-policy=no-user-gesture-required']});
+ try{
+  for(const action of ['play','clear','fixed','timeout']){
+   const page=await browser.newPage(),messages=[];
+   let peer,downloads=0;
+   await page.route('**/api/audio/*',route=>{
+     downloads++;
+     return route.fulfill({contentType:'audio/wav',body:wav([[1,-15]])});
+   });
+   await page.routeWebSocket('**/ws?*',ws=>{
+     peer=ws;
+     ws.onMessage(raw=>{
+       const event=JSON.parse(raw);
+       if(event.type==='ping')ws.send(JSON.stringify({type:'pong'}));
+       if(event.id===action)messages.push(event);
+     });
+     ws.send(JSON.stringify({type:'hello',owner:true,generation:0,flag_lead:.3,audio_lead:.15,off_lead:.2,max_idle_overlap:.3}));
+   });
+   await page.goto(base+'/'+encodeURIComponent('ブラウン管TV_配信プラットフォーム.html'));
+   await page.waitForFunction(()=>window.AITuberTV?.snapshot().device==='running'&&videos.every(v=>v.readyState>=2));
+   await page.evaluate(async()=>{
+     await AITuberAvatarPlayer.load('/avatar/rose/manifest.json');
+     // 次の待機動画の表示だけを遅らせ、切り替えと発話の到着が重なる状況を再現する。
+     const finish=finishPendingTransition;
+     finishPendingTransition=()=>{};
+     window.releaseTransition=()=>{finishPendingTransition=finish;};
+     const decode=AudioContext.prototype.decodeAudioData;
+     AudioContext.prototype.decodeAudioData=async function(data){
+       const buffer=await decode.call(this,data);
+       window.decoded=true;
+       return buffer;
+     };
+     video.currentTime=video.duration-.25;
+   });
+   await page.waitForFunction(()=>pendingTransition?.decoded);
+   peer.send(JSON.stringify({type:'utterance',id:action,generation:0,mode:action==='fixed'?'fixed':'avatar',url:'/api/audio/test',manifest:'/avatar/rose/manifest.json',gestures:[]}));
+   await page.waitForFunction(()=>window.decoded);
+   await page.waitForTimeout(200);
+   assert.deepEqual(messages,[]);
+   if(action==='timeout'){
+     // 切り替わらない場合も、同じ音声を再取得したり固定動画で再試行したりしない。
+     await page.waitForFunction(()=>document.getElementById('status').textContent.includes('TV is not ready'),null,{timeout:6000});
+     assert.deepEqual(messages.map(m=>m.type),['failed']);
+     assert.match(messages[0].message,/video transition/i);
+     assert.equal(downloads,1);
+     await page.close();
+     continue;
+   }
+   if(action==='clear'){
+     peer.send(JSON.stringify({type:'clear',generation:1}));
+     await page.waitForFunction(()=>AITuberTV.snapshot().generation===1);
+   }
+   await page.evaluate(()=>{if(pendingTransition)pendingTransition.to.playbackRate=8;releaseTransition();});
+   if(action==='play'){
+     await page.waitForFunction(()=>AITuberTV.snapshot().mode==='avatar'&&AITuberTV.snapshot().phase==='playing');
+     await page.waitForFunction(()=>!AITuberTV.snapshot().id);
+     assert.deepEqual(messages.map(m=>m.type),['started','audio_ended','ended']);
+   }else if(action==='fixed'){
+     await page.waitForFunction(()=>AITuberTV.snapshot().phase==='prepared'&&AITuberTV.snapshot().mode==='fixed');
+     peer.send(JSON.stringify({type:'clear',generation:1}));
+     await page.waitForFunction(()=>AITuberTV.snapshot().generation===1);
+     assert.deepEqual(messages,[]);
+   }else{
+     await page.waitForFunction(()=>!pendingTransition&&!video.paused&&!video.ended);
+     await page.waitForTimeout(150);
+     assert.equal((await page.evaluate(()=>AITuberTV.snapshot())).id,null);
+     assert.deepEqual(messages,[]);
+   }
+   assert.equal(downloads,1);
+   await page.close();
+  }
+ }finally{await browser.close();}
+});
 
 test('動画アバターの描画が一時的に遅れても音声の位置に追いつき、最後まで一度だけ再生する',async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,args:['--autoplay-policy=no-user-gesture-required']});

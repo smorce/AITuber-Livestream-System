@@ -73,7 +73,47 @@
  }
  let lastAvatarState=null;
  function fail(message){cancel('failed',true,message);if(video!==speechVideo&&video.ended&&!pendingTransition)pickIdle();status('Error: '+message);}
- function ready(){return owner&&context?.state==='running'&&!document.hidden&&!debugOn&&isVideo&&!pendingTransition&&!video.paused&&!custom&&(machine.id||loading||(!speechFlag&&video!==speechVideo));}
+ // 映像の切り替え中・終端直後を除いた再生条件。これが崩れたら待っても回復しない。
+ function stableReady(){return owner&&context?.state==='running'&&!document.hidden&&!debugOn&&isVideo&&!custom&&(machine.id||loading||(!speechFlag&&video!==speechVideo));}
+ function ready(){return stableReady()&&!pendingTransition&&!video.paused;}
+ // TV側の都合で再生できない失敗。素材の不足ではないため、固定Dへの切り替えはしない。
+ class NotReadyError extends Error{}
+ // 発話音声そのものの取得・デコード失敗。固定Dでも同じ音声を使うため、切り替えずに失敗にする。
+ class AudioError extends Error{}
+ function noFallback(error){return error instanceof NotReadyError||error instanceof AudioError;}
+ const READY_WAIT_MS=2000;
+ function notReadyReason(){
+   if(!owner)return 'not the audio owner';
+   if(context?.state!=='running')return 'audio context is '+(context?.state??'missing');
+   if(document.hidden)return 'tab is hidden';
+   if(debugOn)return 'alignment mode is on';
+   if(!isVideo||custom)return 'manual media is selected';
+   if(pendingTransition)return 'video transition did not finish';
+   if(video.ended)return 'video ended and idle playback did not resume';
+   if(video.paused)return 'video is paused';
+   return 'unknown state';
+ }
+ // 待機動画が終端で止まったままなら次の待機動画へ進める（手動素材・位置合わせ・ループOFFは尊重する）。
+ // ネイティブの ended 処理と二重に再生しないよう、呼び出しは終端を見てから少し後にする。
+ function resumeIdle(){if(!custom&&!debugOn&&isVideo&&$('loop').checked&&video!==speechVideo&&video.ended&&!pendingTransition)pickIdle();}
+ // 待機動画の切り替え中・終端直後は一時的に ready() が偽になるため、確定前に一定時間だけ待つ。
+ // 取り消し・世代の変化ではfalseを返す。一時停止・非表示などの回復しない状態ではすぐ失敗にする。
+ async function waitReady(event){
+   const until=performance.now()+READY_WAIT_MS;
+   let endedBefore=false;
+   for(;;){
+     if(loading!==event||generation!==event.generation)return false;
+     if(ready())return true;
+     // 終端のまま次の確認まで残った場合だけ待機動画を進める（ネイティブの ended 処理と二重に再生しない）。
+     const ended=stableReady()&&!pendingTransition&&video.ended;
+     if(ended&&endedBefore){resumeIdle();if(ready())return true;}
+     // 初めて終端を見た回は ended の処理を待つ。2回続けて終端のまま（ループOFFなど）なら回復しない。
+     const settling=stableReady()&&(pendingTransition||(ended&&!endedBefore));
+     endedBefore=ended;
+     if(!settling||performance.now()>=until)throw new NotReadyError('TV is not ready for playback: '+notReadyReason());
+     await new Promise(resolve=>setTimeout(resolve,25));
+   }
+ }
  function updateReady(){
    const value=!!ready();if(value!==lastReady){lastReady=value;send({type:'ready',ready:value});}
    if(socket?.readyState!==WebSocket.OPEN)return;
@@ -103,38 +143,39 @@
    if(event.type==='pong')heartbeatAt=performance.now();
    if(event.type==='role'){if(owner&&!event.owner)cancel('cancelled',false);owner=event.owner;claimDenied=false;lastReady=null;updateReady();if(owner)status('● 音声再生先：このTV');}
    if(event.type==='claim_denied'){claimDenied=true;updateReady();}
-   if(event.type==='clear'){cancel('cancelled',false);generation=event.generation;}
+   if(event.type==='clear'){cancel('cancelled',false);generation=event.generation;setTimeout(resumeIdle,50);}
    if(event.type!=='utterance'||!owner||event.generation!==generation||seen.has(event.id))return;
    seen.add(event.id);if(seen.size>1000)seen.delete(seen.values().next().value);
    if(machine.id||loading){send({type:'failed',id:event.id,generation,message:'TV is still playing another speech'});return;}
    loading=event;activeEvent=event;for(const clip of videos)clip.muted=true;
+   // 音声は1回だけ取得し、アバター・リップシンクから固定Dへ切り替えるときも使い回す。音声の失敗は固定Dへ切り替えない。
+   let audio=null;const getAudio=()=>audio??=decodeAudio(event.url).catch(error=>{throw new AudioError(error.message);});
    try{
      if(event.mode==='avatar'){
-       try{await prepareAvatar(event);return;}
-       catch(error){if(loading!==event||generation!==event.generation)return;avatarSpeech=null;send({type:'fallback',id:event.id,generation,message:error.message});}
+       try{await prepareAvatar(event,getAudio());return;}
+       catch(error){if(loading!==event||generation!==event.generation)return;avatarSpeech=null;if(noFallback(error))throw error;send({type:'fallback',id:event.id,generation,message:error.message});}
      }
      if(event.mode==='lipsync'){
        try{
          generated=true;generatedStarted=false;
          await loadSpeech(event.video_url);
          if(loading!==event||generation!==event.generation)return;
-         if(!ready())throw new Error('TV is not ready for playback');
+         if(!await waitReady(event))return;
          generated=true;generatedStarted=false;speechReady=true;speechVideo.muted=true;speechVideo.preservesPitch=true;
          machine.prepare(event.id,speechVideo.duration);loading=null;status('● 動画準備完了：動画終端を待機');return;
-       }catch(error){if(loading!==event||generation!==event.generation)return;generated=true;restoreSpeech();send({type:'fallback',id:event.id,generation,message:error.message});}
+       }catch(error){if(loading!==event||generation!==event.generation)return;generated=true;restoreSpeech();if(noFallback(error))throw error;send({type:'fallback',id:event.id,generation,message:error.message});}
      }
-     await prepareFixed(event);
-   }catch(err){if(loading===event){loading=null;activeEvent=null;send({type:'failed',id:event.id,generation,message:err.message});status('Error: '+err.message);}}
+     await prepareFixed(event,getAudio());
+   }catch(err){if(loading===event){loading=null;activeEvent=null;send({type:'failed',id:event.id,generation,message:err.message});status('Error: '+err.message);setTimeout(resumeIdle,50);}}
  }
  async function decodeAudio(url){
    const response=await fetch(url,{cache:'no-store'});
    if(!response.ok)throw new Error('Audio download failed');
    return audioContext().decodeAudioData(await response.arrayBuffer());
  }
- async function prepareAvatar(event){
-   const [character,decoded]=await Promise.all([AITuberAvatarPlayer.load(event.manifest),decodeAudio(event.url)]);
-   if(loading!==event||generation!==event.generation)return;
-   if(!ready())throw new Error('TV is not ready for playback');
+ async function prepareAvatar(event,audio){
+   const [character,decoded]=await Promise.all([AITuberAvatarPlayer.load(event.manifest),audio]);
+   if(!await waitReady(event))return;
    avatarCharacter=character;avatarSpeech=AITuberAvatarPlayer.speech(character,event.gestures||[],decoded);
    AITuberAvatarPlayer.warm(character,video,avatarSpeech);
    buffer=decoded;machine.prepare(event.id,decoded.duration);loading=null;
@@ -150,12 +191,12 @@
    for(const clip of videos)clip.muted=true;
    send({type:'started',id,generation});
  }
- async function prepareFixed(event){
-   const decoded=await decodeAudio(event.url);
-   if(loading!==event||generation!==event.generation)return;
-   if(!ready())throw new Error('TV is not ready for playback');
+ async function prepareFixed(event,audio=decodeAudio(event.url)){
+   const decoded=await audio;
+   if(!await waitReady(event))return;
    if(speechVideo.readyState<2)await loadSpeech(fixedSpeech);
-   if(loading!==event||generation!==event.generation)return;
+   // 固定Dの読み込み中に待機動画が切り替わることがあるため、確定の直前にもう一度待つ。
+   if(!await waitReady(event))return;
    speechReady=true;buffer=decoded;machine.prepare(event.id,decoded.duration);loading=null;
    status('● 音声準備完了：動画終端を待機');
  }
