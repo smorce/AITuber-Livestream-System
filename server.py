@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from avatar_runtime import GestureTagFilter, text_anchors
+from avatar_runtime import ALT_PREFIX, FILL_DEFAULTS, MAX_GESTURES, GestureTagFilter, fill_gestures, text_anchors, wav_duration
 from speech_runtime import SpeechRuntime
 from video_runtime import VideoRuntime
 
@@ -88,14 +88,42 @@ GESTURE_RULES = {'deny': '否定の言葉で始まる文には必ず[deny]を付
 GESTURE_EXAMPLE = ('deny', 'emphasis'), '例: [deny]違うわよ、AIの絵じゃないの。[emphasis]大事なのは光の当て方よ。'
 
 
+# 予備の例は、説明の途中でも浮かない身ぶりを先に並べる（例の先頭がそのまま選ばれやすいため）。
+ALT_EXAMPLE_ORDER = ('palm_up', 'hand_chest', 'smile', 'think', 'emphasis')
+# その場面だけの反応は、例に出さない（説明の途中で手を振る・否定するのを避ける）。
+ALT_EXAMPLE_AVOID = ('wave', 'deny', 'surprised', 'thanks')
+
+
+def alternative_instruction(gestures):
+    """返答の末尾に予備の身ぶり候補を書かせる指示。例は登録された身ぶりだけで作る。"""
+    preferred = [g for g in ALT_EXAMPLE_ORDER if g in gestures]
+    others = [g for g in gestures if g not in preferred and g not in ALT_EXAMPLE_AVOID]
+    names = (preferred + others)[:2] or list(gestures)[:2]
+    example = ''.join(f'[{ALT_PREFIX}{g}]' for g in names)
+    if not names:
+        return ''
+    used = names[0]
+    return ('返答の最後に、返答全体に合う予備の身ぶりを、本文のタグとは別の種類で2〜4個、'
+            f'[{ALT_PREFIX}身ぶり名]の形で続けて書いてください（例: {example}）。'
+            '予備は話の途中のどこで使っても自然な、説明・自分のこと・笑顔・考える・強調のような身ぶりを選びます。'
+            'あいさつ・否定・驚き・お礼のように、その場面だけの身ぶりは、返答全体を通して当てはまる場合を除き予備にしないでください。'
+            '予備は同じ動きが続くときの差し替えに使い、身ぶりの個数には数えません。'
+            '末尾を書く前に本文で使った名前をすべて候補から除いてください。'
+            f'例えば本文に[{used}]を付けたら、予備に[{ALT_PREFIX}{used}]は使えません。'
+            '残りが少ないときは、無理に数をそろえず自然な候補だけにしてください。')
+
+
 def gesture_instruction(gestures):
     names = '、'.join(f'[{g}]={GESTURE_HINTS.get(g, g)}' for g in gestures)
     rules = ''.join(rule for g, rule in GESTURE_RULES.items() if g in gestures)
     example = GESTURE_EXAMPLE[1] if set(GESTURE_EXAMPLE[0]) <= set(gestures) else ''
     return ('返答の読み上げに合わせて身ぶりを付けられます。使える身ぶり: ' + names + '。'
-            '身ぶりを付けたい文や語の直前にタグを1つ書いてください。内容に合う身ぶりを選び、1つの返答で最大2個、不要なら付けません。'
-            + rules + example +
-            'タグは表示されず、読み上げもされません。返答は1〜4文、120文字程度までにしてください。')
+            '身ぶりを付けたい文や語の直前にタグを1つ書いてください。内容に合う身ぶりを選び、不要なら付けません。'
+            f'1つの返答で最大{MAX_GESTURES}個まで使えます。長い返答では、話題や文の切れ目ごとに違う身ぶりを選び、'
+            '同じ身ぶりを続けず、40文字ほど間を空けて全体に散らしてください。'
+            + rules + example + alternative_instruction(gestures) +
+            'タグは表示されず、読み上げもされません。ふだんの返答は1〜4文、120文字程度までにしてください。'
+            'ただし視聴者が長く・詳しく・たっぷり話すよう求めたときは、それに合わせて300文字程度まで話してかまいません。')
 
 
 def with_instruction(messages, instruction):
@@ -253,7 +281,7 @@ class Hub:
     async def worker(self):
         while True:
             item = await self.jobs.get()
-            ident, generation, text = item
+            ident, generation, text, fill = item
             if generation != self.generation:
                 continue
             try:
@@ -274,8 +302,13 @@ class Hub:
                         await runtime_status('synthesizing')
                     audio = join_wavs([wav for _, wav in chunks])
                     if avatar_config().get('enabled'):
+                        planned = segments
+                        if fill:
+                            # LLMの返答だけ、実際の声の長さに合わせて身ぶりを補う（定型文は書いたまま）。
+                            options = {k: avatar_config()[k] for k in FILL_DEFAULTS if k in avatar_config()}
+                            planned = fill_gestures(segments, avatar_gestures(), wav_duration(audio), options)
                         if generation == self.generation:
-                            self.gestures[ident] = text_anchors(segments, chunks)
+                            self.gestures[ident] = text_anchors(planned, chunks)
                     elif CONFIG.get('video', {}).get('enabled'):
                         self.video_runtime.on_status = runtime_status
                         try:
@@ -382,14 +415,14 @@ def sse(data):
     return 'data: ' + json.dumps(data, ensure_ascii=False) + '\n\n'
 
 
-async def enqueue_speech(generation, payload):
-    """読み上げを予約して音声合成の順番に入れる。満杯なら None。"""
+async def enqueue_speech(generation, payload, fill=False):
+    """読み上げを予約して音声合成の順番に入れる。満杯なら None。fill=True なら合成後に身ぶりを補う。"""
     if len(hub.reserved) >= CONFIG['playback']['queue_limit']:
         return None
     ident = uuid4().hex
     hub.reserved.add(ident)
     await hub.set_speech_status(ident, 'queued', generation)
-    hub.jobs.put_nowait((ident, generation, payload))
+    hub.jobs.put_nowait((ident, generation, payload, fill))
     return ident
 
 
@@ -490,7 +523,7 @@ async def chat(request: Request):
                         content += rest
                         yield sse({'choices': [{'index': 0, 'delta': {'content': rest}}]})
                 if generation == hub.generation and finish == 'stop' and not truncated and content.strip():
-                    if not await enqueue_speech(generation, tags.segments() if tags else content):
+                    if not await enqueue_speech(generation, tags.segments() if tags else content, fill=bool(tags)):
                         yield sse({'speech_error': 'Speech queue is full; reply was not queued'})
                 yield 'data: [DONE]\n\n'
             except asyncio.CancelledError:

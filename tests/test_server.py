@@ -67,7 +67,7 @@ def test_speech_progress_and_failure_are_reported(monkeypatch):
         monkeypatch.setattr(h.speech, 'synthesize', synthesize)
         await h.set_speech_status('one', 'queued', 0)
         h.reserved.add('one')
-        h.jobs.put_nowait(('one', 0, '一' * 149 + '。二文。'))  # 上限（SPEECH_CHUNK）を超えるので2回に分けて読む
+        h.jobs.put_nowait(('one', 0, '一' * 149 + '。二文。', False))  # 上限（SPEECH_CHUNK）を超えるので2回に分けて読む
         worker = asyncio.create_task(h.worker())
         try:
             await asyncio.wait_for(finished.wait(), 2)
@@ -77,7 +77,7 @@ def test_speech_progress_and_failure_are_reported(monkeypatch):
             assert h.speech_states['one']['phase'] == 'waiting'
             finished.clear()
             h.reserved.add('two')
-            h.jobs.put_nowait(('two', 0, '失敗。'))
+            h.jobs.put_nowait(('two', 0, '失敗。', False))
             await asyncio.wait_for(finished.wait(), 2)
             assert h.speech_states['two']['phase'] == 'failed'
             assert 'Synthesis timeout' in h.speech_states['two']['message']
@@ -255,7 +255,7 @@ def test_video_failure_keeps_audio_and_queue(monkeypatch):
         monkeypatch.setattr(h.video_runtime, 'generate', generate)
         ident = 'a' * 32
         h.reserved.add(ident)
-        h.jobs.put_nowait((ident, 0, '一文。'))
+        h.jobs.put_nowait((ident, 0, '一文。', False))
         worker = asyncio.create_task(h.worker())
         try:
             await asyncio.wait_for(finished.wait(), 2)
@@ -297,7 +297,8 @@ def test_avatar_reply_hides_gesture_tags_and_queues_segments(monkeypatch):
         assert shown == 'ちがう。説明するね。'
         assert seen['messages'][0]['role'] == 'system' and '[deny]' in seen['messages'][0]['content']
         assert seen['messages'][-1] == {'role':'user','content':'写真？'}
-        (_, _, segments), = queued
+        (_, _, segments, fill), = queued
+        assert fill is True
         assert segments == [{'text':'ちがう。','gesture':'deny'}, {'text':'説明するね。','gesture':'palm_up'}]
 
 
@@ -324,7 +325,7 @@ def test_avatar_worker_sends_gesture_anchors_without_video(monkeypatch):
         monkeypatch.setattr(h.video_runtime, 'generate', generate)
         ident = 'b' * 32
         h.reserved.add(ident)
-        h.jobs.put_nowait((ident, 0, [{'text':'はい。','gesture':None}, {'text':'ちがう。','gesture':'deny'}]))
+        h.jobs.put_nowait((ident, 0, [{'text':'はい。','gesture':None}, {'text':'ちがう。','gesture':'deny'}], False))
         worker = asyncio.create_task(h.worker())
         try:
             for _ in range(200):
@@ -393,7 +394,8 @@ def test_codex_backend_replies_through_chat_and_queues_segments(monkeypatch):
         assert shown == 'ちがうわよ。別に嬉しくないし。'
         assert 'data: [DONE]' in r.text
         assert '[deny]' in prompts[0] and 'やあ' in prompts[0]
-        (_, _, segments), = queued
+        (_, _, segments, fill), = queued
+        assert fill is True
         assert segments == [{'text':'ちがうわよ。別に嬉しくないし。','gesture':'deny'}]
 
 
@@ -431,7 +433,8 @@ def test_preset_is_queued_without_llm(monkeypatch):
         monkeypatch.setattr(server.hub.jobs, 'put_nowait', queued.append)
         r = client.post('/api/presets/0')
         assert r.status_code == 200
-        (ident, generation, segments), = queued
+        (ident, generation, segments, fill), = queued
+        assert fill is False  # 定型文は書いた身ぶりのまま
         assert r.json() == {'id': ident, 'text': '違うわよ。大事なのはここ。'}
         assert generation == server.hub.generation and ident in server.hub.reserved
         assert segments == [{'text': '違うわよ。', 'gesture': 'deny'}, {'text': '大事なのはここ。', 'gesture': 'emphasis'}]
@@ -445,7 +448,7 @@ def test_preset_without_avatar_queues_plain_text(monkeypatch):
         queued = []
         monkeypatch.setattr(server.hub.jobs, 'put_nowait', queued.append)
         assert client.post('/api/presets/0').status_code == 200
-        (_, _, text), = queued
+        (_, _, text, _), = queued
         assert text == '違うわよ。大事なのはここ。'
 
 
@@ -459,3 +462,71 @@ def test_avatar_gestures_come_from_keyframes_when_videos_are_set(tmp_path, monke
     assert server.avatar_gestures() == ['emphasis', 'hand_chest']
     (tmp_path / 'videos/videos.json').unlink()
     assert server.avatar_gestures() == ['deny']
+
+
+def test_avatar_worker_fills_gestures_for_long_llm_replies_only(monkeypatch):
+    from test_avatar import wav, LONG
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': True, 'manifest': 'avatar/rose/manifest.json'})
+    monkeypatch.setattr(server, 'avatar_gestures', lambda: ['deny', 'palm_up', 'emphasis', 'hand_chest', 'think'])
+    async def run():
+        h = Hub()
+        sent = []
+        class Owner:
+            async def send_json(self, event):
+                sent.append(event)
+        h.owner, h.ready = Owner(), True
+        async def notify(event):
+            pass
+        monkeypatch.setattr(h, 'notify', notify)
+        async def synthesize(text):
+            return wav([(len(text) / 7.5, 0.5)], rate=8000)  # 1秒に7.5文字ほどの声
+        monkeypatch.setattr(h.speech, 'synthesize', synthesize)
+        for ident, fill in (('c' * 32, True), ('d' * 32, False)):
+            h.reserved.add(ident)
+            h.jobs.put_nowait((ident, 0, [{'text': LONG, 'gesture': None}], fill))
+        worker = asyncio.create_task(h.worker())
+        try:
+            for _ in range(500):
+                if len(h.gestures) == 2:
+                    break
+                await asyncio.sleep(0.01)
+            filled = h.gestures['c' * 32]
+            assert len({g['gesture'] for g in filled}) >= 3
+            assert all(b['anchor'] - a['anchor'] >= 2.9 for a, b in zip(filled, filled[1:]))
+            assert h.gestures['d' * 32] == []  # 定型文（fill=False）には補わない
+        finally:
+            worker.cancel()
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
+    asyncio.run(run())
+
+
+def test_avatar_reply_hides_alternative_tags_and_sends_spare_candidates(monkeypatch):
+    from test_avatar import wav
+    monkeypatch.setitem(server.CONFIG, 'llm', LLAMA_LLM)
+    real_client = httpx.AsyncClient
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': True, 'manifest': 'avatar/rose/manifest.json'})
+    monkeypatch.setattr(server, 'avatar_gestures', lambda: ['deny', 'palm_up', 'smile'])
+    seen = {}
+    def upstream(request):
+        if request.url.path.endswith('/models'):
+            return httpx.Response(200, json={'data':[{'id':'test-model'}]})
+        seen['messages'] = json.loads(request.content)['messages']
+        events = [{'choices':[{'delta':{'content':c}}]} for c in ['[deny]ちがう。', '[alt_sm', 'ile][alt_wave]', '[alt_deny]']]
+        events.append({'choices':[{'delta':{},'finish_reason':'stop'}]})
+        return httpx.Response(200, text=''.join(server.sse(e) for e in events)+'data: [DONE]\n\n')
+    monkeypatch.setattr(server.httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(upstream)))
+    with TestClient(app) as client:
+        queued = []
+        monkeypatch.setattr(server.hub.jobs, 'put_nowait', queued.append)
+        r = client.post('/v1/chat/completions', json={'messages':[{'role':'user','content':'写真？'}]})
+        shown = ''.join(json.loads(line[5:])['choices'][0]['delta'].get('content') or ''
+                        for line in r.text.splitlines() if line.startswith('data: {'))
+        assert shown == 'ちがう。'
+        assert '[alt_palm_up][alt_smile]' in seen['messages'][0]['content']
+        (_, _, segments, _), = queued
+        assert segments == [{'text':'ちがう。','gesture':'deny','candidates':['smile','deny']}]
+    anchors = server.text_anchors(segments, [('ちがう。', wav([(1.0, 0.5)]))])
+    assert anchors == [{'gesture': 'deny', 'anchor': anchors[0]['anchor'], 'candidates': ['smile']}]

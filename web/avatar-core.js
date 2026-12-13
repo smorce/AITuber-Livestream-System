@@ -467,7 +467,9 @@
    let time=Math.min(VIDEO_FIT_EASE,(end-start)/3),rate;
    for(;;){
      rate=(distance-(from+to)*time/2)/(end-start-time);
-     if(rate>=VIDEO_FIT_RATE[0]&&rate<=VIDEO_FIT_RATE[1]||time<.02)break;
+     if(rate>=VIDEO_FIT_RATE[0]&&rate<=VIDEO_FIT_RATE[1])break;
+     // 平均がちょうど上下限なら、加減速を残すと一定部分が限界を超える。誤差を0.1ミリ秒未満に抑える。
+     if(time<.0001){rate=Math.max(VIDEO_FIT_RATE[0],Math.min(VIDEO_FIT_RATE[1],rate));break;}
      time/=2;
    }
    return {clip,start,end,offset,hold:false,rate,ease:{from,to,time}};
@@ -492,6 +494,86 @@
      if(!best||cost<best.cost)best={travel,cost};
    }
    return best;
+ }
+ // ---- 同じしゃべり待ちの繰り返しを抑える ----
+ // 同じキーフレームのしゃべり待ち（話す1・話す2を合わせて）は続けてこの回数まで。超える待ちは、同じ時間に収まるよう
+ // 別のキーフレームへ行って戻る道（行く動画・そこのしゃべり待ち 0〜2本・戻る動画）を挟む。行き先は LLM の候補
+ // （cues の candidates）のうちまだ使っていないもの、使ったもの、説明の身ぶり（VIDEO_LOOP_NEUTRAL。出した後でもよい）と正面の順に選び、
+ // この後に予定の身ぶりはなるべく避ける（LLM が予定と同じ候補しか出さないこともある）。直通の動画がない行き先は使わない（途中で関係のない姿勢を通るため）。
+ const VIDEO_LOOP_REPEAT_MAX=2,VIDEO_LOOP_NEUTRAL=['palm_up','hand_chest','emphasis','think'];
+ const ownLoops=(clips,at)=>clips.map((c,i)=>i).filter(i=>clips[i].from===at&&clips[i].to===at).sort((a,b)=>span(clips[b])-span(clips[a]));
+ const seqSpan=(clips,seq)=>seq.reduce((t,i)=>t+span(clips[i]),0);
+ // キーフレーム at のしゃべり待ちの並び方（0〜VIDEO_LOOP_REPEAT_MAX 本。動画が2本以上なら同じ動画は続けない）。
+ function loopGroups(clips,at){
+   const loops=ownLoops(clips,at),out=[[]];
+   const grow=seq=>{
+     if(seq.length>=VIDEO_LOOP_REPEAT_MAX)return;
+     for(const i of loops)if(loops.length===1||seq[seq.length-1]!==i){const next=[...seq,i];out.push(next);grow(next);}
+   };
+   grow([]);
+   return out.map(seq=>({seq,span:seqSpan(clips,seq),cost:0}));
+ }
+ // at から行って戻れる行き先（choices[i]={key,cost}）ごとの、行って戻る並び。
+ function detours(clips,at,choices){
+   const out=[];
+   for(const {key,cost,bit} of choices){
+     const go=clips.findIndex(c=>c.from===at&&c.to===key),back=clips.findIndex(c=>c.from===key&&c.to===at);
+     if(go<0||back<0||!ownLoops(clips,key).length)continue;
+     for(const g of loopGroups(clips,key))out.push({key,bit,seq:[go,...g.seq,back],span:span(clips[go])+g.span+span(clips[back]),cost:cost+.05+(g.seq.length?0:.3)});
+   }
+   return out;
+ }
+ // キーフレーム at で budget 秒待つ間の、繰り返しを抑えた並び。しゃべり待ち（VIDEO_LOOP_REPEAT_MAX 本まで）と行って戻る道を交互に並べる。
+ // 速さ（使う範囲の合計 ÷ budget）が range に収まる並びを選び、なければ VIDEO_FIT_RATE まで広げる（高くつく）。
+ // 直前と同じ行き先へ続けて行くのは高くつく（候補が2つ以上あれば交互に回る）。
+ // idle なら等速で、行って戻る道で終わり（最後にしゃべり待ちを置かない）、残り（0より長く cap 秒以下）をしゃべり待ちで埋める並び。
+ // 収まらなければ null。
+ function variedWait(clips,at,budget,choices,{range=VIDEO_FIT_LOOP,idle=false,cap=0}={}){
+   const options=detours(clips,at,choices);
+   const groups=loopGroups(clips,at),limit=idle?budget:budget*VIDEO_FIT_RATE[1];
+   const extend=(layer,opts)=>{
+     const next=new Map();
+     for(const s of layer.values())for(const o of opts){
+       const total=s.span+o.span;
+       if(total>limit+1e-9)continue;
+       // 長い一区間で何度も姿勢を変える場合も、予備の候補を一巡させる。
+       const last=o.key??s.last,seen=s.seen|o.bit;
+       const cost=s.cost+o.cost+(o.key!==undefined&&o.key===s.last?1:0)+((s.seen&o.bit) ? 0.2 : 0);
+       // ここから先で費用は減らないので、既に見つけた予定を上回れない経路は広げない。
+       if(best&&cost>=best.cost)continue;
+       const key=Math.round(total*100)+'|'+last;
+       if(!next.has(key)||cost<next.get(key).cost)next.set(key,{span:total,cost,last,seen,prev:s,seq:o.seq});
+     }
+     return next;
+   };
+   let best=null;
+   const finish=(layer,check)=>{for(const s of layer.values()){const cost=check(s);if(cost!==null&&(!best||cost<best.cost))best={cost,state:s};}};
+   const fits=s=>{
+     const rate=s.span/budget;
+     if(rate>=range[0]-1e-9&&rate<=range[1]+1e-9)return s.cost+rateCost(rate);
+     return rate>=VIDEO_FIT_RATE[0]-1e-9&&rate<=VIDEO_FIT_RATE[1]+1e-9?s.cost+rateCost(rate)+3:null;
+   };
+   let layer=extend(new Map([['',{span:0,cost:0,last:null,prev:null,seq:[]}]]),groups);
+   if(!idle)finish(layer,fits);
+   while(layer.size){
+     layer=extend(layer,options);
+     if(idle)finish(layer,s=>budget-s.span>1e-6&&budget-s.span<=cap+1e-9?s.cost:null);
+     layer=extend(layer,groups);
+     if(!idle)finish(layer,fits);
+   }
+   if(!best)return null;
+   const seq=[];
+   for(let s=best.state;s;s=s.prev)seq.unshift(...s.seq);
+   return seq;
+ }
+ // at で待つ間に行って戻る行き先の候補と、その高さ（低いほど先に選ぶ）。この後に予定のキーフレーム future（特にすぐ次の next）はなるべく避ける。
+ function detourChoices(graph,candidates,used,at,future,next){
+   const {home,keyframes}=graph,out=new Map();
+   const add=(key,cost)=>{if(key!==at&&!out.has(key))out.set(key,cost+(key===next?8:future.has(key)?5:0));};
+   candidates.forEach((g,i)=>{for(const [key,tags] of Object.entries(keyframes))if(tags.includes(g))add(key,(used.has(key)?1:0)+i*.01);});
+   add(home,2);
+   for(const [key,tags] of Object.entries(keyframes))if(tags.some(t=>VIDEO_LOOP_NEUTRAL.includes(t)))add(key,2);
+   return [...out].map(([key,cost],i)=>({key,cost,bit:cost<2&&i<31?1<<i:0}));
  }
  function videoChain(graph,duration,cues){
    const {clips,home,keyframes}=graph;
@@ -549,14 +631,31 @@
    // 区間（動画1本ずつ）にして、速さの境目をならす。
    const pieces=[];
    const steps=best.last?[...best.steps,best.last]:best.steps;
-   for(const step of steps){
-     const total=step.seq.reduce((t,i)=>t+span(clips[i]),0);
-     for(const i of step.seq)pieces.push({clip:i,distance:span(clips[i]),time:step.wait*span(clips[i])/total});
+   const candidates=[...new Set(cues.flatMap(c=>Array.isArray(c.candidates)?c.candidates:[]))],used=new Set();
+   const arrivals=steps.map(step=>clips[step.route[step.route.length-1]].to);
+   let at=home;
+   steps.forEach((step,k)=>{
+     const upcoming=arrivals[k];
+     let seq=step.seq;
+     if(seq.length>VIDEO_LOOP_REPEAT_MAX){
+       const range=best.last&&k===steps.length-1?VIDEO_FIT_LAST:VIDEO_FIT_LOOP;
+       seq=variedWait(clips,at,step.wait,detourChoices(graph,candidates,used,at,new Set(arrivals.slice(k)),upcoming),{range})??seq;
+       for(const i of seq)used.add(clips[i].to);
+     }
+     const total=seqSpan(clips,seq);
+     for(const i of seq)pieces.push({clip:i,distance:span(clips[i]),time:step.wait*span(clips[i])/total});
      const move=step.route.reduce((t,c)=>t+span(clips[c]),0);
      for(const i of step.route)pieces.push({clip:i,distance:span(clips[i]),time:step.travel*span(clips[i])/move});
-   }
+     at=upcoming;used.add(upcoming);
+   });
    if(!best.last){
-     let t=best.time,k=0;const order=clips.map((c,i)=>i).filter(i=>clips[i].from===home&&clips[i].to===home).sort((a,b)=>span(clips[b])-span(clips[a]));
+     let t=best.time,k=0;const order=ownLoops(clips,home);
+     // 話し終わりで待機動画へ切り替わるので、行って戻る道は話し終わりまでに戻りきり、残りを等速のしゃべり待ちで埋める。
+     const cap=Array.from({length:VIDEO_LOOP_REPEAT_MAX},(_,i)=>span(clips[order[i%order.length]])).reduce((a,b)=>a+b,0);
+     if(duration-t>cap+1e-9){
+       const seq=variedWait(clips,home,duration-t,detourChoices(graph,candidates,used,home,new Set()),{idle:true,cap});
+       for(const i of seq??[]){pieces.push({clip:i,distance:span(clips[i]),time:span(clips[i])});t+=span(clips[i]);}
+     }
      while(t<duration-1e-9){const i=order[k++%order.length],d=Math.min(span(clips[i]),duration-t);pieces.push({clip:i,distance:d,time:d});t+=d;}
    }
    const segments=[];let t=0;
@@ -634,7 +733,7 @@
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

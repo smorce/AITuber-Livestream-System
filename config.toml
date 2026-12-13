@@ -51,10 +51,19 @@ disk_reserve_gib = 10
 [avatar]
 enabled = true
 manifest = "avatar/rose/manifest.json"
+# 長いLLMの返答に身ぶりを補う設定（定型文には補わない）。書かなければ次の既定値になる。
+# 合成した声が gesture_fill_min_seconds 秒以上なら、長さ ÷ gesture_interval_seconds 個（最大6個）になるまで、
+# 節の切れ目にLLMの予備候補を優先し、足りなければ fill_gestures から選んで gesture_min_gap_seconds 秒以上空けて足す。
+# 本文に身ぶりがなく予備候補だけある場合、次の秒数を超えれば最初の候補を冒頭に使う。
+# gesture_alt_only_min_seconds = 6.0
+# gesture_fill_min_seconds = 10.0
+# gesture_interval_seconds = 5.5
+# gesture_min_gap_seconds = 3.0
+# fill_gestures = ["palm_up", "emphasis", "hand_chest", "think"]
 
 # チャット画面の「定型文」ボタン。LLMを通さず、この文をそのまま読み上げる。
-# [deny] などのタグ（avatar/rose/videos/clip_table.json）を文の直前に書くと、その身ぶりを付ける（1つの文章で最大2個）。
-# 身ぶりの動きは約2〜3秒かかるので、2個付けるときは間を20文字ほど空ける（近すぎると後の身ぶりが出ないことがある）。
+# [deny] などのタグ（avatar/rose/videos/clip_table.json）を文の直前に書くと、その身ぶりを付ける（1つの文章で最大6個）。
+# 身ぶりの動きは約2〜3秒かかるので、複数付けるときは間を20文字ほど空ける（近すぎると後の身ぶりが出ないことがある）。
 [[avatar.presets]]
 label = "通常"
 text = "[palm_up]それで、今日は何をするの？"

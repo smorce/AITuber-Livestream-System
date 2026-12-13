@@ -59,6 +59,18 @@ test('real graph: every pair of gestures',()=>{
   for(const d of [4.16,8,12,20])for(const a of poses)for(const b of poses)if(a!==b)check(d,[{gesture:a,anchor:.26},{gesture:b,anchor:d*.5}]);
 });
 
+test('長い説明では、離れた位置に指定された3〜6種類の身ぶりを順番に再生する',()=>{
+  const gestures=['palm_up','think','surprised','hand_chest','emphasis','smile'];
+  for(let n=3;n<=gestures.length;n++){
+    const cues=gestures.slice(0,n).map((gesture,i)=>({gesture,anchor:.2+5*i}));
+    const {plan}=check(n*5,cues);
+    const shown=plan.map(s=>graph.clips[s.clip])
+      .filter(c=>c.from!==c.to&&c.to!==graph.home)
+      .map(c=>graph.keyframes[c.to][0]);
+    assert.deepEqual(shown,gestures.slice(0,n));
+  }
+});
+
 // 入りが長い身ぶりは、最後のしゃべり待ちを少し速めてでも余韻の時間に戻り始める（省かない）。
 test('real graph: slow entry gesture right after start is kept with a tail in range',()=>{
   for(const g of poses){
