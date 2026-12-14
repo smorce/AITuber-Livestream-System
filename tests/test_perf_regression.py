@@ -32,3 +32,10 @@ def test_bench_files_declare_their_area():
 def test_baseline_has_all_areas():
     baseline = json.loads((ROOT / 'docs/perf/baseline.json').read_text(encoding='utf-8'))
     assert set(AREAS) <= set(baseline['areas'])
+
+
+def test_baseline_modes_and_areas():
+    for name, quick in [('baseline.json', False), ('baseline-quick.json', True)]:
+        baseline = json.loads((ROOT / 'docs/perf' / name).read_text(encoding='utf-8'))
+        assert baseline['quick'] is quick
+        assert set(baseline['areas']) == set(AREAS)
