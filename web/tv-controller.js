@@ -32,9 +32,10 @@
  }
  clips.forEach((clip,i)=>clip.addEventListener('error',()=>{failed.add(i);if(video===clip)fail('Idle video failed');}));
  syncVideoSettings();
- function status(text){$('status').textContent=text;}
+ // tick（25ms）ごとに同じ文言を書き直さない（DOM の書き換えはレイアウトのやり直しを招く）。
+ function status(text){const el=$('status');if(el.textContent!==text)el.textContent=text;}
  function send(event){if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify(event));}
- function setFlag(value){speechFlag=value;machine.flag=value;$('speechFlag').checked=value;updateSpeechUI();}
+ function setFlag(value){speechFlag=value;machine.flag=value;const box=$('speechFlag');if(box.checked!==value)box.checked=value;updateSpeechUI();}
  function audioContext(){context??=new AudioContext();return context;}
  // 再生開始より前の間隔（準備中の重い処理など）を停止判定に数えないよう、計測を開始時点から始める。
  function startMachine(){machine.start();lastTick=performance.now();lastAudioTick=context?.currentTime??0;hitches=0;}
@@ -269,7 +270,7 @@
    }
    if(machine.phase==='playing'&&generated){
      if(video===speechVideo&&speechVideo.ended&&!pendingTransition){window.AITuberTV.onClipEnded(speechVideo);return;}
-     speechVideo.muted=false;
+     if(speechVideo.muted)speechVideo.muted=false;
      if(remaining(speechVideo)<=cfg.off_lead)setFlag(false);
      if((video!==speechVideo&&now-overlapAt>cfg.max_idle_overlap*1000)||(speechVideo.paused&&!speechVideo.ended&&!pendingTransition)){fail('Generated video playback interrupted');}
      return;

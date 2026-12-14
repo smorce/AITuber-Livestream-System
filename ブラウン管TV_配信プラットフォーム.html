@@ -191,13 +191,15 @@ function syncVideoSettings(){
   for(const v of videos){v.muted=$('mute').checked;v.playbackRate=Number($('speed').value);v.loop=false;}
   window.AITuberTV?.syncAudio();
 }
+// 発話中は tv-controller の tick（25ms）からも呼ばれるため、文言が変わったときだけ書き換える。
+function setText(el,text){if(el.textContent!==text)el.textContent=text;}
 function updateSpeechUI(){
  const playingSpeech=isVideo&&activeEditorClip()===speechVideo;
- $('positionMode').textContent=(debugOn?'【比較中】':'')+'調整対象：'+(playingSpeech?'発話用動画（X 10 / Y -149 / 拡大 140% が初期値）':'アイドリング動画');
- $('speechState').textContent=debugOn?'位置合わせ中（通常切替は一時停止）':!speechReady
+ setText($('positionMode'),(debugOn?'【比較中】':'')+'調整対象：'+(playingSpeech?'発話用動画（X 10 / Y -149 / 拡大 140% が初期値）':'アイドリング動画'));
+ setText($('speechState'),debugOn?'位置合わせ中（通常切替は一時停止）':!speechReady
    ? (speechFlag?'発話動画が未指定です。選択後、次の動画境界で切り替えます。':'アイドリング再生中 / 発話動画は未指定')
    : playingSpeech?(speechFlag?'● 発話動画をループ中':'発話フラグOFF：この発話動画の終了後に待機へ')
-   : (speechFlag?'発話待ち：アイドリング動画の終了時に切り替え':'● アイドリング再生中');
+   : (speechFlag?'発話待ち：アイドリング動画の終了時に切り替え':'● アイドリング再生中'));
 }
 // 動画の切り替えを二段階に分ける：次のフレームが実際にデコードされるまで
 // 現在のWebGLテクスチャと位置設定を変えない（白フラッシュ対策）。
@@ -606,9 +608,19 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
  const uni={};for(const key of ['tex','resolution','sourceSize','offset','zoom','rotation','curvature','fillFeather','edgeSeam','vignette','corners','scan','scanDensity','opacity','brightness','contrast','hasImage','depth','blur','focus','focusRadius','reflection','grain','grainSize','grainMotion','frameTime'])uni[key]=gl.getUniformLocation(program,key);
  gl.uniform1i(uni.tex,0);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
  let lastSource=null,lastTime=-1,hasValidFrame=false,lastMediaGeneration=mediaGeneration,lastWidth=16,lastHeight=9;
+ // canvas の表示寸法は ResizeObserver の通知で覚えておき、毎コマの getBoundingClientRect（レイアウトの強制）をしない。
+ // canvas には枠・余白・祖先の transform がないため、contentRect と getBoundingClientRect の寸法は同じ。
+ let rect=canvas.getBoundingClientRect();
+ const observer=typeof ResizeObserver==='function'?new ResizeObserver(entries=>{rect=entries[entries.length-1].contentRect;}):null;
+ observer?.observe(canvas);
+ // uniform は同じプログラムを使い続けるため、前回と同じ値なら設定し直さない。
+ const uniformValues={};
+ function set1(key,x){if(uniformValues[key]!==x){uniformValues[key]=x;gl.uniform1f(uni[key],x);}}
+ function set2(key,x,y){const old=uniformValues[key];if(!old||old[0]!==x||old[1]!==y){uniformValues[key]=[x,y];gl.uniform2f(uni[key],x,y);}}
  function tick(){
    requestAnimationFrame(tick);
-   const rect=canvas.getBoundingClientRect();if(rect.width<1||rect.height<1)return;
+   if(!observer)rect=canvas.getBoundingClientRect();
+   if(rect.width<1||rect.height<1)return;
    const dpr=Math.min(window.devicePixelRatio||1,2);const w=Math.round(rect.width*dpr),h=Math.round(rect.height*dpr);
    if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);}
    if(lastMediaGeneration!==mediaGeneration){
@@ -624,31 +636,32 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
    const src=avatar||(isVideo?displayedVideo:still);
    const ready=avatar?true:isVideo?(displayedVideo.readyState>=2 && displayedVideo.videoWidth>0 && !displayedVideo.seeking):(still.complete&&still.naturalWidth>0);
    const sw=avatar?avatar.width:isVideo?displayedVideo.videoWidth:still.naturalWidth,sh=avatar?avatar.height:isVideo?displayedVideo.videoHeight:still.naturalHeight;
-   const frameTime=avatar?avatar.frameVersion:isVideo?displayedVideo.currentTime:0;
+   // 静止画は同じ画像なら中身も同じなので、画像の URL が変わったときだけ転送する。
+   const frameTime=avatar?avatar.frameVersion:isVideo?displayedVideo.currentTime:still.currentSrc||still.src;
    if(ready){
-     if(lastSource!==src||!isVideo||frameTime!==lastTime){
+     if(lastSource!==src||frameTime!==lastTime){
        try{gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);lastSource=src;lastTime=frameTime;lastWidth=sw;lastHeight=sh;hasValidFrame=true;}catch(e){console.warn('映像テクスチャの更新エラー',e);}
      }
    }
    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
-   gl.uniform2f(uni.resolution,w,h);
-   gl.uniform2f(uni.sourceSize,lastWidth,lastHeight);
-   gl.uniform2f(uni.offset,state.x/spec.x,state.y/spec.y);
-   gl.uniform1f(uni.zoom,state.scale/100);gl.uniform1f(uni.rotation,state.rotate);
-   gl.uniform1f(uni.curvature,state.curvature/100);gl.uniform1f(uni.fillFeather,state.fillFeather);gl.uniform1f(uni.vignette,state.vignette/100);gl.uniform1f(uni.corners,state.corners/100);
-   gl.uniform1f(uni.scan,state.scan/100);gl.uniform1f(uni.scanDensity,state.scanDensity);
-   gl.uniform1f(uni.opacity,state.opacity/100);gl.uniform1f(uni.brightness,state.brightness/100);gl.uniform1f(uni.contrast,state.contrast/100);
-   gl.uniform1f(uni.depth,state.depth/100);gl.uniform1f(uni.blur,state.blur);
-   gl.uniform2f(uni.focus,state.focusX/100,1.0-state.focusY/100);
-   gl.uniform1f(uni.focusRadius,state.focusRadius/100);
-   gl.uniform1f(uni.reflection,state.reflection/100);
-   gl.uniform1f(uni.grain,state.grain/100);gl.uniform1f(uni.grainSize,state.grainSize);
-   gl.uniform1f(uni.grainMotion,state.grainMotion/100);
-   gl.uniform1f(uni.frameTime,performance.now()/1000);
+   set2('resolution',w,h);
+   set2('sourceSize',lastWidth,lastHeight);
+   set2('offset',state.x/spec.x,state.y/spec.y);
+   set1('zoom',state.scale/100);set1('rotation',state.rotate);
+   set1('curvature',state.curvature/100);set1('fillFeather',state.fillFeather);set1('vignette',state.vignette/100);set1('corners',state.corners/100);
+   set1('scan',state.scan/100);set1('scanDensity',state.scanDensity);
+   set1('opacity',state.opacity/100);set1('brightness',state.brightness/100);set1('contrast',state.contrast/100);
+   set1('depth',state.depth/100);set1('blur',state.blur);
+   set2('focus',state.focusX/100,1.0-state.focusY/100);
+   set1('focusRadius',state.focusRadius/100);
+   set1('reflection',state.reflection/100);
+   set1('grain',state.grain/100);set1('grainSize',state.grainSize);
+   set1('grainMotion',state.grainMotion/100);
+   set1('frameTime',performance.now()/1000);
    // loop境界ではHTMLVideoElement.readyStateが一瞬落ちることがある。
    // readyに直接連動して透明化すると下地の白がフラッシュするため、
    // WebGLテクスチャにある最後の正常なフレームをそのまま表示する。
-   gl.uniform1f(uni.hasImage,hasValidFrame?1:0);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+   set1('hasImage',hasValidFrame?1:0);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
  }
  requestAnimationFrame(tick);
 })();
@@ -656,7 +669,7 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
 syncVideoSettings();updateSpeechUI();render();
 </script>
 <script src="web/playback-core.js?v=2"></script>
-<script src="web/avatar-core.js?v=40"></script>
-<script src="web/avatar-player.js?v=27"></script>
-<script src="web/tv-controller.js?v=17"></script>
+<script src="web/avatar-core.js?v=41"></script>
+<script src="web/avatar-player.js?v=28"></script>
+<script src="web/tv-controller.js?v=18"></script>
 </body></html>
