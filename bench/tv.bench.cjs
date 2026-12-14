@@ -203,7 +203,7 @@ async function tvScenario(kind,opts={}){
 }
 
 // ---- CRT の WebGL 描画（HTML 内の initCRT）を vm で動かす ----
-function crtHarness({html=read(TV_HTML),mode='video',frameMs=1000/60,resizeObserver=true,record=false}={}){
+function crtHarness({html=read(TV_HTML),mode='video',frameMs=1000/60,resizeObserver=true,record=false,videoFps=0,videoFrameCallback=false}={}){
  const counts={rect:0,uniform:0,texImage:0,viewport:0,draw:0,calls:0};
  const uniformState=new Map(),uploads=[];
  let width=800,height=600,observer=null;
@@ -228,7 +228,25 @@ function crtHarness({html=read(TV_HTML),mode='video',frameMs=1000/60,resizeObser
    }});
  let frame=0,now=0,texture=null;
  const rafs=[],trace=[];
- const video=(id,duration)=>({id,currentTime:0,duration,readyState:4,videoWidth:1280,videoHeight:720,seeking:false,paused:false,style:{}});
+ function video(id,duration){
+   const listeners=new Map(),callbacks=new Map();
+   let handle=0;
+   const clip={id,src:id,currentTime:0,duration,readyState:4,videoWidth:1280,videoHeight:720,seeking:false,paused:false,style:{},
+     play(){clip.paused=false;return Promise.resolve();},pause(){clip.paused=true;},
+     addEventListener(type,fn){(listeners.get(type)??listeners.set(type,[]).get(type)).push(fn);},
+     dispatch(type){for(const fn of listeners.get(type)??[])fn();},
+     pendingFrameCallbacks(){return [...callbacks.values()];},
+     present(presentedFrames){
+       const pending=[...callbacks.values()];callbacks.clear();
+       for(const fn of pending)fn(now,{presentedFrames});
+     },
+   };
+   if(videoFrameCallback||videoFps){
+     clip.requestVideoFrameCallback=fn=>{callbacks.set(++handle,fn);return handle;};
+     clip.cancelVideoFrameCallback=id=>callbacks.delete(id);
+   }
+   return clip;
+ }
  const idle=video('idle',3);
  const still={id:'still',complete:true,naturalWidth:1009,naturalHeight:804,src:'still.png'};
  const avatarCanvas={id:'avatar',width:640,height:480,frameVersion:0};
@@ -238,26 +256,32 @@ function crtHarness({html=read(TV_HTML),mode='video',frameMs=1000/60,resizeObser
    requestAnimationFrame:fn=>{rafs.push(fn);return rafs.length;},
    $:id=>id==='crtCanvas'?canvas:{style:{},textContent:''},
    state:{x:10,y:-149,scale:100,rotate:0,opacity:100,brightness:100,contrast:100,curvature:5,fillFeather:6,edgeSeam:3,vignette:38,corners:28,scan:0,scanDensity:3,depth:20,blur:5,focusX:50,focusY:36,focusRadius:37,reflection:14,frameBlur:0,grain:11,grainSize:2,grainMotion:35},
-   spec:{x:1009,y:804},video:idle,debugOn:false,debugClip:idle,isVideo:mode!=='still',still,mediaGeneration:0,
-   finishPendingTransition(){},
+   spec:{x:1009,y:804},video:idle,videos:[idle],debugOn:false,debugClip:idle,isVideo:mode!=='still',still,mediaGeneration:0,
+   saveActiveTransform(){},loadActiveTransform(){},updateSpeechUI(){},pendingTransition:null,
  });
  ctx.window={devicePixelRatio:1,AITuberTV:mode==='avatar'?{avatarFrame:()=>avatarCanvas}:undefined};
  if(resizeObserver)ctx.ResizeObserver=class{constructor(fn){this.fn=fn;observer=this;}observe(target){this.target=target;}disconnect(){}};
+ const tracker=extractFunction(html,'createVideoFrameTracker',true);
+ if(tracker)vm.runInContext(tracker+'\nconst videoFrames=createVideoFrameTracker();',ctx);
+ vm.runInContext(['switchVideo','finishPendingTransition'].map(name=>extractFunction(html,name)).join('\n'),ctx);
  vm.runInContext(extractCRT(html),ctx,{filename:'initCRT'});
  // ブラウザの1コマ：rAF のコールバック → レイアウト → ResizeObserver の通知、の順。
  function deliverResize(){if(observer?.target)observer.fn([{target:canvas,contentRect:{width,height}}],observer);}
  deliverResize();
  let tickTime=0;
+ let presentedFrames=0;
  function runFrame(){
    frame++;now+=frameMs;
    if(mode==='video'&&!idle.paused)idle.currentTime=(idle.currentTime+frameMs/1000)%idle.duration;
+   const decoded=Math.floor((frame-1)*frameMs*videoFps/1000+1e-7)+1;
+   if(videoFps&&decoded>presentedFrames){presentedFrames=decoded;idle.present(decoded);}
    if(mode==='avatar'&&frame%3===0)avatarCanvas.frameVersion++;
    const fns=rafs.splice(0);
    const t0=hostPerf.now();for(const fn of fns)fn(now);tickTime+=hostPerf.now()-t0;
    // そのコマで画面に出る内容：テクスチャの中身・frameTime 以外の uniform・viewport。
    if(record)trace.push(JSON.stringify([texture,[...uniformState].filter(([k])=>k!=='frameTime')]));
  }
- return {ctx,counts,uploads,uniformState,canvas,idle,still,trace,avatarCanvas,
+ return {ctx,counts,uploads,uniformState,canvas,idle,still,trace,avatarCanvas,video,
    get now(){return now;},
    frame(n=1){for(let i=0;i<n;i++)runFrame();},
    resize(w,h){width=w;height=h;},
@@ -361,6 +385,9 @@ async function main(){
      push(`crt_${mode}_tex_uploads_per_frame`,c.counts.texImage/frames);
      push(`crt_${mode}_frame_us`,c.tickTime*1000/frames);
    }
+   const video96=crtHarness({frameMs:1000/96,videoFps:60});
+   video96.frame(96);
+   push('crt_video_60fps_96ticks_uploads',video96.uploads.length);
    const chat=chatScenario({seconds:quick?60:600});
    push('chat_dom_writes_per_second',chat.writes/(quick?60:600));
    const st=chat.h.stats();push('chat_interval_us',st.intervalTime*1000/st.intervals);
