@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,openingAt,mouthMixAt,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthDraws,mouthAliases,homeReturn,videoSeek,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
 
  function loadImage(url){
@@ -56,8 +56,13 @@
    const response=await fetch(url,{cache:'no-cache'});
    if(!response.ok)throw new Error('キーフレーム動画の一覧を読み込めません: '+url);
    const graph=await response.json();
-   const mouths={};
-   for(const [shape,file] of Object.entries(graph.mouths||{}))mouths[shape]=await loadImage(new URL(file,url).href);
+   // 同じファイルの口（ロゼの い・う・お・半分）は同じ画像を共有する（同じ絵かを画像の一致で判定するため）。
+   const mouths={},images=new Map();
+   for(const [shape,file] of Object.entries(graph.mouths||{})){
+     const href=new URL(file,url).href;
+     if(!images.has(href))images.set(href,await loadImage(href));
+     mouths[shape]=images.get(href);
+   }
    if(!mouths.closed)throw new Error('キーフレーム動画の口の絵がありません: 口 closed');
    for(const clip of graph.clips)clip.src=new URL(clip.file,url).href;
    const rest=graph.clips.findIndex(c=>c.from===graph.home);
@@ -89,8 +94,8 @@
    if(!characters.has(manifestUrl))characters.set(manifestUrl,loadCharacter(manifestUrl).catch(error=>{characters.delete(manifestUrl);throw error;}));
    return characters.get(manifestUrl);
  }
- // 1回の発話の口の音量区間と姿勢の予定を作る。使えないタグは除く。
- function speech(character,gestures,buffer){
+ // 1回の発話の口の音量区間と姿勢の予定を作る。使えないタグは除く。mouthLead は口だけを先に進める秒数。
+ function speech(character,gestures,buffer,mouthLead=0){
    const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i));
    const tags=character.video?character.video.tags:character.tags;
    const cues=gestures.filter(g=>Number.isFinite(g.anchor)&&tags[g.gesture]);
@@ -103,11 +108,11 @@
      for(const s of plan)clipElement(character.video,s.clip,s.slot);
      preseek(character.video,plan);
      const end=Math.max(duration,plan[plan.length-1].end-lead);
-     return {character,gestures:cues,levels,shapes,openings,jaw:jawTrack(shapes,openings),duration,end,plan,lead,audioStart:null};
+     return {character,gestures:cues,levels,shapes,openings,jaw:jawTrack(shapes,openings,mouthAliases(character.video.graph.mouths)),duration,end,plan,lead,mouthLead,audioStart:null};
    }
    const seed=Math.round(duration*997);
    const timeline=poseTimeline(levels,duration,{poses:character.poses,tags:character.tags,calm:character.calm,cues,seed});
-   return {character,gestures:cues,levels,shapes,openings,gaze:gazeTimeline(levels,duration,seed),duration,timeline,lead:gestureLead(cues),audioStart:null};
+   return {character,gestures:cues,levels,shapes,openings,gaze:gazeTimeline(levels,duration,seed),duration,timeline,lead:gestureLead(cues),mouthLead,audioStart:null};
  }
  // 使う再生器を、次に使う位置へ前もって合わせる（前の発話で最後まで流した動画も、毎回合わせ直す）。
  // 発話の始めは全部の区間、切り替えのたびに after 秒より後の区間。映っている動画は飛ばさない（warm で待機の絵に切り替えてから、もう一度合わせる）。
@@ -129,20 +134,19 @@
  }
  function frameState(item,position,now){
    const speech=item.speech,playing=speech&&Number.isFinite(position)&&position<speech.duration;
-   const mouth=playing?mouthMixAt(speech.shapes,position):{mouth:'closed',previous:'closed',mix:1};
-   const opening=playing?openingAt(speech.openings,position):1;
+   const {jaw,...mouth}=mouthState(speech,position);
    if(item.character.video){
      const video=item.character.video,at=speech?position+speech.lead:null;
      const shown=speech?{...videoAt(speech.plan,at),plan:speech.plan,at}:{clip:video.rest,slot:0,time:video.graph.clips[video.rest].in??0,hold:true,rate:1};
      // あごは口の開きに合わせ、胸の呼吸は予定の始めから終わりまで（両端で0）。
-     const jaw=playing?jawAt(speech.jaw,position):0;
      const breath=speech&&Number.isFinite(position)?videoBreath(position+speech.lead,speech.plan[speech.plan.length-1].end):0;
-     return {...shown,opening,mouth:mouth.mouth,previousMouth:mouth.previous,mouthMix:mouth.mix,jaw,breath};
+     const home=speech&&Number.isFinite(position)?homeReturn(video.graph,speech.plan,at,position>=speech.duration):null;
+     return {...shown,...mouth,jaw,breath,homing:!!home,homeDone:!!home?.done};
    }
    const pose=playing?timelineAt(speech.timeline,position):{name:'neutral',previous:'neutral',mix:1};
    const eyes=eyesAt(now),gaze=playing?gazeAt(speech.gaze,position):'camera',c=item.character;
    const motion=playing?bodyMotion(now,position,speech.duration):{scale:1,angle:0};
-   return {pose:pose.name,previous:pose.previous,mix:pose.mix,...motion,opening,mouth:mouth.mouth,previousMouth:mouth.previous,mouthMix:mouth.mix,gaze,
+   return {pose:pose.name,previous:pose.previous,mix:pose.mix,...motion,...mouth,gaze,
      eyes:eyesFor(c,pose.name,eyes,gaze),previousEyes:eyesFor(c,pose.previous,eyes,gaze)};
  }
  function blank(character){
@@ -195,6 +199,9 @@
    // 切り替えでも、近い位置なら飛ばずに流し始める（読み込み済みの動画は 0 秒の位置にあり、飛ぶと少し待たされる）。
    // 切り替えたら、映らなくなった再生器も含めて、この先で使う再生器を次の位置へ合わせておく。
    if(video.active!==element){
+     // 前の動画が同じ発話の予定位置まで進んでいなかったら記録する（映像が飛んで見える原因を調べるため）。
+     const lag=video.active?switchLag(video.planned,video.active.currentTime,state.plan):0;
+     if(lag)noteVideo({type:'switch',clip:video.planned.file,next:clip.file,seconds:+lag.toFixed(3),planned:+video.planned.time.toFixed(3),current:+video.active.currentTime.toFixed(3)},video.active);
      video.active?.pause();video.active=element;
      if(Math.abs(element.currentTime-state.time)>VIDEO_SEEK||videoSkipsIn(clip,element.currentTime,state.time))element.currentTime=state.time;
      if(state.plan)preseek(video,state.plan,state.at);
@@ -202,25 +209,42 @@
    if(state.hold){
      if(!element.paused)element.pause();
      if(!element.seeking&&Math.abs(element.currentTime-state.time)>.03)element.currentTime=state.time;
+   }else if(state.homeDone&&element.currentTime>=state.time){
+     // 戻りの予定の終わり（out）に着いたら、その先の素材は流さない。
+     if(!element.paused)element.pause();
    }else{
      // 少しのずれは速さを変えて追いつき、大きくずれたときだけ飛ぶ（飛ぶ間にもずれるので、飛び続けて止まって見えないように）。
+     // 音声後の待機への戻りで遅れたときは飛ばずに追いつく（homeReturn）。
      const drift=state.time-element.currentTime;
      // 使う範囲より前の止まったコマにいるなら、ずれが小さくても飛ぶ（前もって合わせられなかったとき）。
-     if(!element.seeking&&(Math.abs(drift)>VIDEO_SEEK||videoSkipsIn(clip,element.currentTime,state.time)))element.currentTime=state.time;
+     if(!element.seeking&&videoSeek(drift,{homing:state.homing,skips:videoSkipsIn(clip,element.currentTime,state.time)},VIDEO_SEEK)){
+       // 同じ動画を流している途中の大きな補正だけを記録する（切り替え時の頭出し・止めている間は数えない）。
+       if(Math.abs(drift)>VIDEO_SEEK)noteVideo({type:'seek',clip:clip.file,seconds:+Math.abs(drift).toFixed(3),planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3)},element);
+       element.currentTime=state.time;
+     }
      const rate=state.rate*(1+Math.max(-VIDEO_CATCH,Math.min(VIDEO_CATCH,drift)));
      if(Math.abs(element.playbackRate-rate)>.01)element.playbackRate=rate;
      if(element.paused)element.play().catch(()=>{});
    }
+   video.planned={file:clip.file,time:state.time,hold:!!state.hold,plan:state.plan,homing:!!state.homing};
+   watchFrames(video,element,clip,state);
    // シーク中も、最後に描けた素の映像とその口座標を使って、音声側の口だけ描き直す。
    const {canvas}=character,ctx=canvas.getContext('2d'),stuckClip=video.frameClip,stuckAt=video.frameTime;
    let drawn=false;
    if(element.readyState>=2&&!element.seeking){
+     // 止まりの記録（stalls）は今までどおり currentTime の変化で見る。
      if(video.frameElement!==element||video.frameTime!==element.currentTime){
        drawn=true;
+       video.frameElement=element;video.frameTime=element.currentTime;video.frameClip=clip;
+     }
+     // 体の絵と口・あごの位置は、表示中のコマの時刻（shownTime）で同じコマにそろえる（currentTime はコマの間も進み、口が震える）。
+     // 新しいコマが届くまでは描き直さず、口の形だけ音声に合わせて毎回描く。
+     const shown=shownTime(video.frameWatch,element,performance.now()/1000,videoFrameTime);
+     if(video.poseElement!==element||video.poseTime!==shown){
        video.bodyFrame??=blank(character);
        video.bodyFrame.getContext('2d').drawImage(element,0,0,canvas.width,canvas.height);
-       video.framePose=mouthPoseAt(clip,element.currentTime);
-       video.frameElement=element;video.frameTime=element.currentTime;video.frameClip=clip;
+       video.framePose=mouthPoseAt(clip,shown);
+       video.poseElement=element;video.poseTime=shown;video.poseClip=clip;
      }
    }
    // 体の映像が止まっていたら、どこで何秒止まったかを残す（再現しにくい止まりを調べるため）。
@@ -228,6 +252,7 @@
    if(video.stall.ended&&stuckClip){
      const record={seconds:+video.stall.ended.toFixed(3),file:stuckClip.file,stuckAt:+stuckAt.toFixed(3),next:clip.file,planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3),at:new Date().toISOString()};
      video.stalls=[...(video.stalls??[]),record].slice(-VIDEO_STALL_LOG);
+     videoListener?.('stall',{clip:record.file,seconds:record.seconds,stuckAt:record.stuckAt,next:record.next,planned:record.planned,current:record.current},Date.now());
      console.warn('アバターの体の映像が止まりました',record);
    }
    if(!video.bodyFrame)return renderStill(character,{...state,pose:'neutral',eyes:'open'});
@@ -239,9 +264,8 @@
      ctx.globalAlpha=alpha;ctx.setTransform(...mouthMatrix(mouthPose,width,height));
      drawMouth(ctx,video,shape,0,0,width,height,state.opening??1);
    };
-   const mix=state.mouthMix??1;
-   if(mix<1)draw(state.previousMouth,1);
-   draw(state.mouth,mix<1?mix:1);
+   const mix=state.mouthMix??1,same=mouthImage(video,state.previousMouth)===mouthImage(video,state.mouth);
+   for(const [shape,alpha] of mouthDraws(state.previousMouth,state.mouth,mix,same))draw(shape,alpha);
    ctx.globalAlpha=1;ctx.setTransform(1,0,0,1,0,0);
    character.lastKey=null;canvas.frameVersion++;
    return canvas;
@@ -253,8 +277,8 @@
  const JAW_PX=1.8,CHEEK_PX=.8;
  function moveFace(character,ctx,state){
    const video=character.video,pose=video.framePose;
-   if(!video.frameClip)return pose;
-   const weights=faceWeights(video.frameClip,video.frameTime);
+   if(!video.poseClip)return pose;
+   const weights=faceWeights(video.poseClip,video.poseTime);
    const chest=(state.breath??0)*weights.chest,jaw=(state.jaw??0)*weights.chin;
    // 胸は体なので、顔の傾きでは回さない（上へ持ち上げる＝吸う）。
    if(chest>.01)shiftPatch(character,ctx,{x:pose.x+FACE_CHEST.x*pose.scale,y:pose.y+FACE_CHEST.y*pose.scale},FACE_CHEST.rx*pose.scale,FACE_CHEST.ry*pose.scale,0,0,-chest*pose.scale);
@@ -294,6 +318,56 @@
  }
  // 流している動画が予定からこれ以上ずれたら、その位置へ飛ぶ（秒）。それより小さいずれは、速さを最大 VIDEO_CATCH の割合だけ変えて追いつく。
  const VIDEO_SEEK=.5,VIDEO_CATCH=.25,VIDEO_STALL_LOG=20;
+ // 映像の乱れの記録（videoEventLog）。リロード後も同じタブで見られるよう sessionStorage に残す。
+ // 書き込みは1秒にまとめ、保存できなくても再生は続ける。動画の名前・時刻・コマ数だけで、音声や文章は残さない。
+ const VIDEO_EVENT_KEY='aituber.videoEvents';
+ let videoEvents=(()=>{try{const saved=JSON.parse(sessionStorage.getItem(VIDEO_EVENT_KEY));return Array.isArray(saved)?saved:[];}catch{return [];}})(),videoEventTimer=null;
+ // 出来事を1件ずつ知らせる先（tv-controller.js がサーバーへ送る）。at は発生時刻（UNIXミリ秒）。
+ let videoListener=null;
+ function noteVideo(event,element){
+   const q=element?.getVideoPlaybackQuality?.();
+   if(q)Object.assign(event,{dropped:q.droppedVideoFrames,total:q.totalVideoFrames});
+   videoListener?.(event.type,event,Date.now());
+   videoEvents=videoEventLog(videoEvents,event,+(Date.now()/1000).toFixed(3));
+   videoEventTimer??=setTimeout(()=>{videoEventTimer=null;try{sessionStorage.setItem(VIDEO_EVENT_KEY,JSON.stringify(videoEvents));}catch{}},1000);
+ }
+ // 発話中に流している再生器1本だけ、表示されたコマの時刻（mediaTime）を見張り、currentTime より遅れたら frameLag として残す。
+ // 止めている間・シーク中・一時停止中・切り替えでは見張りをやめ、次に流し始めた位置から測り直す（再生は変えない）。
+ const framesSeen=new WeakSet();
+ function stopFrames(video){
+   const watch=video.frameWatch;
+   if(watch){watch.element.cancelVideoFrameCallback?.(watch.handle);video.frameWatch=null;}
+ }
+ function watchFrames(video,element,clip,state){
+   const playing=state.plan&&!state.hold&&!element.seeking&&!element.paused;
+   if(!playing||typeof element.requestVideoFrameCallback!=='function'){stopFrames(video);return;}
+   const now=performance.now()/1000;
+   let watch=video.frameWatch;
+   if(watch?.element!==element){
+     stopFrames(video);
+     watch=video.frameWatch={element,mediaTime:element.currentTime,at:now,seen:framesSeen.has(element),reported:0};
+     const frame=(_,meta)=>{
+       if(video.frameWatch!==watch)return;
+       Object.assign(watch,{mediaTime:meta.mediaTime,at:performance.now()/1000,seen:true,fresh:true});framesSeen.add(element);
+       watch.handle=element.requestVideoFrameCallback(frame);
+     };
+     watch.handle=element.requestVideoFrameCallback(frame);
+     return;
+   }
+   const result=frameLag(watch,{now,current:element.currentTime});
+   watch.reported=result.reported;
+   if(result.lag)noteVideo({type:'frameLag',clip:clip.file,seconds:+result.lag.toFixed(3),stalled:result.stalled,planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3),mediaTime:+watch.mediaTime.toFixed(3)},element);
+ }
+ // 待機への戻りで、流している再生器がまだ予定の位置まで着いていないか（予定の終わりの後も少し待つため）。
+ function catchingUp(character){
+   const video=character?.video,planned=video?.planned;
+   return !!(planned?.homing&&video.active&&planned.time-video.active.currentTime>.02);
+ }
+ // 描画の間が空いたとき（tv-controller.js が見つける）。映っている動画の名前とコマ数を添える。
+ function noteGap(character,seconds){
+   const video=character?.video;
+   noteVideo({type:'gap',clip:video?.planned?.file??null,seconds:+seconds.toFixed(3)},video?.active);
+ }
  function render(character,state){
    return character.video?renderVideo(character,state):renderStill(character,state);
  }
@@ -355,5 +429,5 @@
  function snapshot(canvas){
    if(typeof createImageBitmap==='function')createImageBitmap(canvas).then(bitmap=>bitmap.close(),()=>{});
  }
- window.AITuberAvatarPlayer={load,speech,frameState,render,blend,warm};
+ window.AITuberAvatarPlayer={load,speech,frameState,render,blend,warm,noteGap,catchingUp,videoEvents:()=>videoEvents,listen:fn=>{videoListener=fn;}};
 })();

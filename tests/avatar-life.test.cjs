@@ -81,7 +81,7 @@ test('動画の身ぶりが先行しても口は音声の再生時刻で切り�
  const scope={window:{},AITuberAvatarCore:require('../web/avatar-core.js')};
  vm.runInNewContext(fs.readFileSync(require.resolve('../web/avatar-player.js'),'utf8'),scope);
  const {frameState}=scope.window.AITuberAvatarPlayer;
- const item={character:{video:{}},speech:{duration:3/24,lead:.2,shapes:['a','closed','i'],
+ const item={character:{video:{graph:{home:'正面',clips:[{from:'正面',to:'正面'}]}}},speech:{duration:3/24,lead:.2,shapes:['a','closed','i'],
    plan:[{clip:0,start:0,end:1,offset:0}]}};
  const mouth=t=>frameState(item,t,0).mouth;
  assert.equal(mouth(-.01),'closed');

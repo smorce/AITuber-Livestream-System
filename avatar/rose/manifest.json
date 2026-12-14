@@ -32,8 +32,8 @@
     "half": "mouth_half.png",
     "open": "mouth_open.png",
     "i": "mouth_i.png",
-    "u": "mouth_u.png",
-    "o": "mouth_o.png"
+    "u": "mouth_i.png",
+    "o": "mouth_i.png"
    }
   },
   "nod": {
@@ -54,8 +54,8 @@
     "half": "nod_mouth_half.png",
     "open": "nod_mouth_open.png",
     "i": "nod_mouth_i.png",
-    "u": "nod_mouth_u.png",
-    "o": "nod_mouth_o.png"
+    "u": "nod_mouth_i.png",
+    "o": "nod_mouth_i.png"
    }
   },
   "tilt_left": {
@@ -76,8 +76,8 @@
     "half": "tilt_left_mouth_half.png",
     "open": "tilt_left_mouth_open.png",
     "i": "tilt_left_mouth_i.png",
-    "u": "tilt_left_mouth_u.png",
-    "o": "tilt_left_mouth_o.png"
+    "u": "tilt_left_mouth_i.png",
+    "o": "tilt_left_mouth_i.png"
    }
   },
   "tilt_right": {
@@ -98,8 +98,8 @@
     "half": "tilt_right_mouth_half.png",
     "open": "tilt_right_mouth_open.png",
     "i": "tilt_right_mouth_i.png",
-    "u": "tilt_right_mouth_u.png",
-    "o": "tilt_right_mouth_o.png"
+    "u": "tilt_right_mouth_i.png",
+    "o": "tilt_right_mouth_i.png"
    }
   },
   "smile": {
@@ -117,8 +117,8 @@
     "half": "smile_mouth_half.png",
     "open": "smile_mouth_open.png",
     "i": "smile_mouth_i.png",
-    "u": "smile_mouth_u.png",
-    "o": "smile_mouth_o.png"
+    "u": "smile_mouth_i.png",
+    "o": "smile_mouth_i.png"
    }
   },
   "think_tilt": {
@@ -136,8 +136,8 @@
     "half": "think_tilt_mouth_half.png",
     "open": "think_tilt_mouth_open.png",
     "i": "think_tilt_mouth_i.png",
-    "u": "think_tilt_mouth_u.png",
-    "o": "think_tilt_mouth_o.png"
+    "u": "think_tilt_mouth_i.png",
+    "o": "think_tilt_mouth_i.png"
    }
   },
   "hand_chest_smile": {
@@ -155,8 +155,8 @@
     "half": "hand_chest_smile_mouth_half.png",
     "open": "hand_chest_smile_mouth_open.png",
     "i": "hand_chest_smile_mouth_i.png",
-    "u": "hand_chest_smile_mouth_u.png",
-    "o": "hand_chest_smile_mouth_o.png"
+    "u": "hand_chest_smile_mouth_i.png",
+    "o": "hand_chest_smile_mouth_i.png"
    }
   },
   "palm_up_tilt": {
@@ -177,8 +177,8 @@
     "half": "palm_up_tilt_mouth_half.png",
     "open": "palm_up_tilt_mouth_open.png",
     "i": "palm_up_tilt_mouth_i.png",
-    "u": "palm_up_tilt_mouth_u.png",
-    "o": "palm_up_tilt_mouth_o.png"
+    "u": "palm_up_tilt_mouth_i.png",
+    "o": "palm_up_tilt_mouth_i.png"
    }
   },
   "emphasis_smile": {
@@ -196,8 +196,8 @@
     "half": "emphasis_smile_mouth_half.png",
     "open": "emphasis_smile_mouth_open.png",
     "i": "emphasis_smile_mouth_i.png",
-    "u": "emphasis_smile_mouth_u.png",
-    "o": "emphasis_smile_mouth_o.png"
+    "u": "emphasis_smile_mouth_i.png",
+    "o": "emphasis_smile_mouth_i.png"
    }
   },
   "wave_smile": {
@@ -215,8 +215,8 @@
     "half": "wave_smile_mouth_half.png",
     "open": "wave_smile_mouth_open.png",
     "i": "wave_smile_mouth_i.png",
-    "u": "wave_smile_mouth_u.png",
-    "o": "wave_smile_mouth_o.png"
+    "u": "wave_smile_mouth_i.png",
+    "o": "wave_smile_mouth_i.png"
    }
   },
   "cheek_smile": {
@@ -234,8 +234,8 @@
     "half": "cheek_smile_mouth_half.png",
     "open": "cheek_smile_mouth_open.png",
     "i": "cheek_smile_mouth_i.png",
-    "u": "cheek_smile_mouth_u.png",
-    "o": "cheek_smile_mouth_o.png"
+    "u": "cheek_smile_mouth_i.png",
+    "o": "cheek_smile_mouth_i.png"
    }
   },
   "look_away": {
@@ -253,8 +253,8 @@
     "half": "look_away_mouth_half.png",
     "open": "look_away_mouth_open.png",
     "i": "look_away_mouth_i.png",
-    "u": "look_away_mouth_u.png",
-    "o": "look_away_mouth_o.png"
+    "u": "look_away_mouth_i.png",
+    "o": "look_away_mouth_i.png"
    }
   },
   "cross_arms_away": {
@@ -272,8 +272,8 @@
     "half": "cross_arms_away_mouth_half.png",
     "open": "cross_arms_away_mouth_open.png",
     "i": "cross_arms_away_mouth_i.png",
-    "u": "cross_arms_away_mouth_u.png",
-    "o": "cross_arms_away_mouth_o.png"
+    "u": "cross_arms_away_mouth_i.png",
+    "o": "cross_arms_away_mouth_i.png"
    }
   },
   "cross_arms": {
@@ -291,8 +291,8 @@
     "half": "cross_arms_mouth_half.png",
     "open": "cross_arms_mouth_open.png",
     "i": "cross_arms_mouth_i.png",
-    "u": "cross_arms_mouth_u.png",
-    "o": "cross_arms_mouth_o.png"
+    "u": "cross_arms_mouth_i.png",
+    "o": "cross_arms_mouth_i.png"
    }
   },
   "surprised": {
@@ -310,8 +310,8 @@
     "half": "surprised_mouth_half.png",
     "open": "surprised_mouth_open.png",
     "i": "surprised_mouth_i.png",
-    "u": "surprised_mouth_u.png",
-    "o": "surprised_mouth_o.png"
+    "u": "surprised_mouth_i.png",
+    "o": "surprised_mouth_i.png"
    }
   },
   "troubled": {
@@ -329,8 +329,8 @@
     "half": "troubled_mouth_half.png",
     "open": "troubled_mouth_open.png",
     "i": "troubled_mouth_i.png",
-    "u": "troubled_mouth_u.png",
-    "o": "troubled_mouth_o.png"
+    "u": "troubled_mouth_i.png",
+    "o": "troubled_mouth_i.png"
    }
   },
   "smile_tilt": {
@@ -348,8 +348,8 @@
     "half": "smile_tilt_mouth_half.png",
     "open": "smile_tilt_mouth_open.png",
     "i": "smile_tilt_mouth_i.png",
-    "u": "smile_tilt_mouth_u.png",
-    "o": "smile_tilt_mouth_o.png"
+    "u": "smile_tilt_mouth_i.png",
+    "o": "smile_tilt_mouth_i.png"
    }
   }
  },

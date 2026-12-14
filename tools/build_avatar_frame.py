@@ -46,6 +46,7 @@ KEEP = (180, 140, 300, 250)         # 身ぶりの切り出しで除く顔の中
 WHOLE = (0, 0, 480, 480)
 GAZES = ('left', 'right', 'down')      # 目線をそらした目（画像の左・右・下）
 VOWEL_MOUTHS = ('i', 'u', 'o')       # 「あ」は open、「え」は half を使う
+ROUND_MOUTHS = ('u', 'o')            # 丸い口は表示しない（絵は残し、同じ顔の「い」を参照する）
 DIFF = 38                           # これより色が違えば「変わった」とみなす（RGB差の合計をぼかした値）
 
 
@@ -197,6 +198,13 @@ def composite(base, image, mask):
     return base * (1 - mask[..., None]) + image * mask[..., None]
 
 
+def round_as_i(mouths):
+    """う・おの参照を、同じ顔の「い」の絵にする。「い」がない顔はそのまま。"""
+    if 'i' not in mouths:
+        return mouths
+    return {state: mouths['i'] if state in ROUND_MOUTHS else file for state, file in mouths.items()}
+
+
 def face_parts(raw, dest, name, base, report):
     """頭 name の目閉じ・半目・口を、その頭の絵 base から切り出す。
 
@@ -234,6 +242,7 @@ def face_parts(raw, dest, name, base, report):
     for state, image in (('closed', base), *mouths.items()):
         layer(image[y0:y1, x0:x1], union).save(dest / f'{prefix}mouth_{state}.png', optimize=True)
         entry['mouths'][state] = f'{prefix}mouth_{state}.png'
+    entry['mouths'] = round_as_i(entry['mouths'])
     return entry
 
 

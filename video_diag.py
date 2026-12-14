@@ -1,0 +1,70 @@
+"""TVの映像の乱れの記録（.runtime/video-diagnostics.jsonl）。
+
+再生権を持つTVが WebSocket で送る video_diag を、決まった項目と型だけに絞って1行ずつ追記する。
+文章・音声・パスは受け取らない（動画は素材のファイル名だけ）。書けなくても再生には影響させない。
+"""
+import json
+import logging
+import math
+import os
+import re
+
+log = logging.getLogger('aituber')
+
+KINDS = {'start', 'end', 'stall', 'seek', 'switch', 'gap', 'frameLag'}
+ANOMALIES = KINDS - {'start', 'end'}
+LIMIT = 5 * 1024 * 1024
+RUN = re.compile(r'[A-Za-z0-9_-]{1,64}')
+REASONS = {'ended', 'failed', 'cancelled'}
+MAX_CLIPS = 64
+# 異常の行に添えてよい数値（秒・コマ数）と、真偽・動画名。
+NUMBERS = {'stuckAt', 'current', 'planned', 'mediaTime'}
+COUNTS = {'dropped', 'total'}
+
+
+def _number(value, high):
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= high
+
+
+def row(event, clips):
+    """受け取った video_diag を記録する1行にする。型・大きさ・動画名が合わなければ None。"""
+    kind, run, at = event.get('kind'), event.get('run'), event.get('at')
+    if kind not in KINDS or not isinstance(run, str) or not RUN.fullmatch(run) or type(at) is not int or not 0 < at < 10**13:
+        return None
+    out = {'at': at, 'kind': kind, 'run': run}
+    rest = {k: v for k, v in event.items() if k not in ('type', 'at', 'kind', 'run')}
+    if kind == 'start':
+        names = rest.pop('clips', None)
+        if not isinstance(names, list) or len(names) > MAX_CLIPS or not all(isinstance(n, str) and n in clips for n in names):
+            return None
+        out['clips'] = names
+    elif kind == 'end':
+        if 'reason' in rest:
+            if rest['reason'] not in REASONS:
+                return None
+            out['reason'] = rest.pop('reason')
+    else:
+        clip, seconds = rest.pop('clip', None), rest.pop('seconds', None)
+        if (clip is not None and clip not in clips) or not _number(seconds, 3600):
+            return None
+        out.update(clip=clip, seconds=seconds)
+        for key, value in rest.items():
+            ok = (key in NUMBERS and _number(value, 86400) or key in COUNTS and type(value) is int and 0 <= value < 10**9
+                  or key == 'stalled' and type(value) is bool or key == 'next' and value in clips)
+            if not ok:
+                return None
+            out[key] = value
+        rest = {}
+    return None if rest else out
+
+
+def append(path, data, limit=LIMIT):
+    """1行追記する。limit バイトを超えるなら、今のファイルを .1 に回してから書く（世代は1つ）。"""
+    line = json.dumps(data, ensure_ascii=False, separators=(',', ':')) + '\n'
+    try:
+        if path.exists() and path.stat().st_size + len(line.encode('utf-8')) > limit:
+            os.replace(path, path.with_name(path.name + '.1'))
+        with path.open('a', encoding='utf-8') as f:
+            f.write(line)
+    except OSError as error:
+        log.warning('Video diagnostics write failed: %s', error)

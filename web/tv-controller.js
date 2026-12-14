@@ -2,6 +2,7 @@
 // 既存エディターの描画・位置設定を利用し、再生だけを一元管理する。
 (function(){
  const {PlaybackState,chooseIdle,schedulerStalled}=AITuberPlayback;
+ const {renderGap,videoDiag,planClips}=AITuberAvatarCore;
  const names=['待機A：髪に触れて微笑むロゼ.mp4','待機B：考えながら襟元を整えるロゼ.mp4','待機C：作業中のロゼ.mp4'];
  const clips=[idleVideo];
  const failed=new Set();
@@ -41,6 +42,7 @@
  function stopSource(){if(source){source.onended=null;try{source.stop();}catch{}source.disconnect();source=null;}clearTimeout(guardTimer);guardTimer=null;buffer=null;}
  function cancel(reason='cancelled',notify=true,message){
    const id=machine.id||loading?.id;
+   endDiag(reason==='failed'?'failed':'cancelled');
    loading=null;activeEvent=null;if(generated){speechVideo.pause();speechVideo.muted=true;}stopSource();machine.cancel();setFlag(false);overlapAt=0;
    if(pendingTransition){pendingTransition.to.pause();pendingTransition=null;}
    if(id&&notify)send({type:reason,id,generation,message});
@@ -58,12 +60,21 @@
    const now=ts&&ts.contextTime>0?ts.contextTime+(performance.now()-ts.performanceTime)/1000:context.currentTime;
    return now-avatarSpeech.audioStart;
  }
+ // 映像の乱れの記録をサーバーへ送る（再生権を持つTVだけ）。diagRun は発話ごとの匿名ID（時刻と乱数）。
+ let diagRun=null;
+ function diag(kind,fields,now=Date.now()){if(owner&&diagRun)send(videoDiag(kind,diagRun,fields,now));}
+ function endDiag(reason){if(diagRun){diag('end',{reason});diagRun=null;}}
+ AITuberAvatarPlayer.listen(diag);
+ // 同じ発話の中で描画の間が空いたら記録する（発話の間・表示していない間は数えない）。
+ let renderTrack=null;
  function avatarFrame(){
-   if(!avatarVisible||!avatarCharacter)return null;
+   if(!avatarVisible||!avatarCharacter){renderTrack=null;return null;}
    const now=performance.now()/1000;
    if(avatarFade?.direction==='out'&&AITuberAvatarCore.avatarOpacity(avatarFade,now)<=0){avatarFade=null;avatarVisible=false;return null;}
    const playing=avatarSpeech?.audioStart!=null&&machine.phase==='playing';
    const position=playing?avatarPosition():-Infinity;
+   renderTrack=playing?renderGap(renderTrack,{now,speech:avatarSpeech}):null;
+   if(renderTrack?.gap)AITuberAvatarPlayer.noteGap(avatarCharacter,renderTrack.gap);
    const state=AITuberAvatarPlayer.frameState({character:avatarCharacter,speech:playing?avatarSpeech:null},position,now);
    const opacity=AITuberAvatarCore.avatarOpacity(avatarFade,now);
    if(avatarFade?.direction==='in'&&opacity>=1)avatarFade=null;
@@ -176,17 +187,19 @@
  async function prepareAvatar(event,audio){
    const [character,decoded]=await Promise.all([AITuberAvatarPlayer.load(event.manifest),audio]);
    if(!await waitReady(event))return;
-   avatarCharacter=character;avatarSpeech=AITuberAvatarPlayer.speech(character,event.gestures||[],decoded);
+   avatarCharacter=character;avatarSpeech=AITuberAvatarPlayer.speech(character,event.gestures||[],decoded,Number(cfg.mouth_lead)||0);
    AITuberAvatarPlayer.warm(character,video,avatarSpeech);
    buffer=decoded;machine.prepare(event.id,decoded.duration);loading=null;
    status('● 音声準備完了：待機動画の終端を待機');
  }
- // 待機動画の終端で表示を切り替え、描画準備時間と身ぶりの先行不足分だけ後ろに音声を予約する。
+ // 待機動画の終端で表示を切り替え、描画準備時間と、身ぶりの先行不足分・口の先行分の長い方だけ後ろに音声を予約する。
  function startAvatar(){
    const id=machine.id;
    source=context.createBufferSource();source.buffer=buffer;source.connect(context.destination);
-   avatarSpeech.audioStart=context.currentTime+AVATAR_RENDER_DELAY+avatarSpeech.lead;
+   avatarSpeech.audioStart=context.currentTime+AVATAR_RENDER_DELAY+AITuberAvatarCore.audioDelay(avatarSpeech);
    source.start(avatarSpeech.audioStart);
+   diagRun=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
+   diag('start',{clips:planClips(avatarCharacter.video?.graph,avatarSpeech.plan)});
    startMachine();setFlag(true);avatarVisible=true;avatarFade={direction:'in',start:performance.now()/1000,video};
    for(const clip of videos)clip.muted=true;
    send({type:'started',id,generation});
@@ -247,7 +260,10 @@
    if(machine.phase==='playing'&&avatarSpeech){
      // キーフレーム動画では、話し終わっても待機へ戻る動きが残っていれば end まで待つ。
      if(avatarPosition()>=(avatarSpeech.end??avatarSpeech.duration)){
-       const id=machine.id;machine.audioEnded(id);send({type:'audio_ended',id,generation});finish();leaveAvatar();
+       // 待機へ戻る絵が遅れていれば、最大 HOME_GRACE 秒だけ追いつくのを待つ（着いたらすぐ終える）。
+       avatarSpeech.overAt??=performance.now();
+       if(performance.now()-avatarSpeech.overAt<AITuberAvatarCore.HOME_GRACE*1000&&AITuberAvatarPlayer.catchingUp(avatarCharacter))return;
+       const id=machine.id;machine.audioEnded(id);send({type:'audio_ended',id,generation});endDiag('ended');finish();leaveAvatar();
      }
      return;
    }
@@ -301,7 +317,7 @@
    },
    cancel,
    avatarFrame,
-   snapshot(){return {phase:machine.phase,id:machine.id,mode:avatarSpeech?'avatar':generated?'lipsync':'fixed',owner,generation,flag:speechFlag,clip:avatarVisible?'avatar':video===speechVideo?'D':names[clips.indexOf(video)],device:context?.state,hitches,avatar:avatarVisible?lastAvatarState:null,stalls:avatarCharacter?.video?.stalls??[]};}
+   snapshot(){return {phase:machine.phase,id:machine.id,mode:avatarSpeech?'avatar':generated?'lipsync':'fixed',owner,generation,flag:speechFlag,clip:avatarVisible?'avatar':video===speechVideo?'D':names[clips.indexOf(video)],device:context?.state,hitches,avatar:avatarVisible?lastAvatarState:null,stalls:avatarCharacter?.video?.stalls??[],events:AITuberAvatarPlayer.videoEvents()};}
  };
  function connect(){
    autoClaimed=false;
