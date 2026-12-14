@@ -1,6 +1,7 @@
 import asyncio
 from collections import deque
 from contextlib import asynccontextmanager, suppress
+from email.utils import mktime_tz, parsedate_tz
 import io
 import json
 import logging
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import tomllib
 import time
 from uuid import uuid4
@@ -52,6 +54,60 @@ def avatar_config():
 
 VIDEO_DIAG_PATH = ROOT / '.runtime/video-diagnostics.jsonl'
 _video_clips = None
+_diag_dir_ready = None
+_gestures_cache_key = None
+_gestures_cache_value = None
+
+
+def _file_stamp(path: Path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _extract_clips(graph):
+    return {clip['file'] for clip in graph['clips'] if '/' not in clip['file'] and '\\' not in clip['file']}
+
+
+def _extract_gestures(manifest, graph):
+    if graph is not None:
+        return tuple(dict.fromkeys(tag for tags in graph['keyframes'].values() for tag in tags))
+    return tuple(manifest.get('tags', {}))
+
+
+def _preload_avatar_metadata():
+    """起動時に manifest / videos.json を1回だけ読み、_video_clips と身ぶり一覧のキャッシュを温める。"""
+    global _video_clips, _gestures_cache_key, _gestures_cache_value
+    try:
+        rel = avatar_config()['manifest']
+        path = ROOT / rel
+        manifest_stamp = _file_stamp(path)
+        manifest = json.loads(path.read_text(encoding='utf-8'))
+        videos_rel = manifest.get('videos')
+        videos_path = path.parent / videos_rel if videos_rel else None
+        videos_stamp = _file_stamp(videos_path) if videos_path else None
+        graph = None
+        if videos_path is not None:
+            try:
+                graph = json.loads(videos_path.read_text(encoding='utf-8'))
+            except (KeyError, OSError, ValueError):
+                graph = None
+        if _video_clips is None:
+            try:
+                _video_clips = _extract_clips(graph) if graph is not None else set()
+            except (KeyError, TypeError, ValueError):
+                _video_clips = set()
+        try:
+            gestures = _extract_gestures(manifest, graph)
+        except (KeyError, TypeError, ValueError):
+            gestures = ()
+        _gestures_cache_key = (str(path), manifest_stamp, str(videos_path) if videos_path else None, videos_stamp)
+        _gestures_cache_value = gestures
+    except (KeyError, TypeError, OSError, ValueError):
+        if _video_clips is None:
+            _video_clips = set()
 
 
 def video_clip_names():
@@ -62,7 +118,7 @@ def video_clip_names():
             path = ROOT / avatar_config()['manifest']
             manifest = json.loads(path.read_text(encoding='utf-8'))
             graph = json.loads((path.parent / manifest['videos']).read_text(encoding='utf-8'))
-            _video_clips = {clip['file'] for clip in graph['clips'] if '/' not in clip['file'] and '\\' not in clip['file']}
+            _video_clips = _extract_clips(graph)
         except (KeyError, TypeError, OSError, ValueError):
             _video_clips = set()
     return _video_clips
@@ -70,13 +126,21 @@ def video_clip_names():
 
 def record_video_diag(event):
     # 記録は調べるためだけのもの。どんな失敗も再生へ波及させない。
+    global _diag_dir_ready
     try:
         data = video_diag.row(event, video_clip_names())
         if data is not None:
-            VIDEO_DIAG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            parent = VIDEO_DIAG_PATH.parent
+            if _diag_dir_ready != parent:
+                parent.mkdir(parents=True, exist_ok=True)
+                _diag_dir_ready = parent
             video_diag.append(VIDEO_DIAG_PATH, data)
     except Exception as error:  # noqa: BLE001
         log.warning('Video diagnostics skipped: %s', error)
+
+
+async def record_video_diag_async(event):
+    await asyncio.to_thread(record_video_diag, event)
 
 
 def avatar_gestures():
@@ -84,18 +148,41 @@ def avatar_gestures():
 
     キーフレーム動画の一覧があれば、キーフレームに付いたタグを使う（読めなければ静止画の身ぶり）。
     """
+    global _gestures_cache_key, _gestures_cache_value
     try:
         path = ROOT / avatar_config()['manifest']
-        manifest = json.loads(path.read_text(encoding='utf-8'))
-    except (KeyError, OSError, ValueError):
+    except (KeyError, TypeError):
         return []
-    if manifest.get('videos'):
+    manifest_stamp = _file_stamp(path)
+    if manifest_stamp is None:
+        return []
+    if (_gestures_cache_key is not None
+            and _gestures_cache_key[0] == str(path)
+            and _gestures_cache_key[1] == manifest_stamp):
+        cached_vpath, cached_vstamp = _gestures_cache_key[2], _gestures_cache_key[3]
+        current_vstamp = _file_stamp(Path(cached_vpath)) if cached_vpath else None
+        if current_vstamp == cached_vstamp:
+            return list(_gestures_cache_value)
+    try:
+        manifest = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    videos_rel = manifest.get('videos')
+    videos_path = path.parent / videos_rel if videos_rel else None
+    videos_stamp = _file_stamp(videos_path) if videos_path else None
+    graph = None
+    if videos_path is not None and videos_stamp is not None:
         try:
-            graph = json.loads((path.parent / manifest['videos']).read_text(encoding='utf-8'))
-            return list(dict.fromkeys(tag for tags in graph['keyframes'].values() for tag in tags))
-        except (KeyError, OSError, ValueError):
-            pass
-    return list(manifest.get('tags', {}))
+            graph = json.loads(videos_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            graph = None
+    try:
+        gestures = _extract_gestures(manifest, graph)
+    except (KeyError, TypeError, ValueError):
+        return []
+    _gestures_cache_key = (str(path), manifest_stamp, str(videos_path) if videos_path else None, videos_stamp)
+    _gestures_cache_value = gestures
+    return list(gestures)
 
 
 GESTURE_HINTS = {
@@ -235,6 +322,19 @@ def join_wavs(chunks):
     return output.getvalue()
 
 
+def _plan_avatar_utterance(chunks, segments, fill, avatar_cfg):
+    audio = join_wavs([wav for _, wav in chunks])
+    gestures = None
+    if avatar_cfg.get('enabled'):
+        planned = segments
+        if fill:
+            # LLMの返答だけ、実際の声の長さに合わせて身ぶりを補う（定型文は書いたまま）。
+            options = {k: avatar_cfg[k] for k in FILL_DEFAULTS if k in avatar_cfg}
+            planned = fill_gestures(segments, avatar_gestures(), wav_duration(audio), options)
+        gestures = text_anchors(planned, chunks)
+    return audio, gestures
+
+
 class Hub:
     def __init__(self):
         self.generation = 0
@@ -255,12 +355,11 @@ class Hub:
         self.synth_task = None
         self.speech = SpeechRuntime(CONFIG['speech'], ROOT / '.runtime')
 
-    def clear_state(self):
+    def clear_state(self, *, cleanup_videos=True):
         self.generation += 1
         self.pending.clear()
         self.audio.clear()
-        for ident in list(self.video):
-            self.video_runtime.cleanup(ident)
+        videos = list(self.video)
         self.video.clear()
         self.gestures.clear()
         self.reserved.clear()
@@ -268,12 +367,16 @@ class Hub:
         self.current = None
         while not self.jobs.empty():
             self.jobs.get_nowait()
+        if cleanup_videos:
+            for ident in videos:
+                self.video_runtime.cleanup(ident)
+        return videos
 
     async def notify(self, event):
         for ws in list(self.monitors):
             try:
                 await ws.send_json(event)
-            except (RuntimeError, WebSocketDisconnect):
+            except (OSError, RuntimeError, WebSocketDisconnect):
                 self.monitors.discard(ws)
 
     def tv_status(self):
@@ -298,16 +401,33 @@ class Hub:
 
     async def dispatch(self):
         if self.owner and self.ready and self.current is None and self.pending:
-            self.current = self.pending.popleft()
-            await self.set_speech_status(self.current, 'preparing_playback', self.generation)
-            event = {'type': 'utterance', 'id': self.current, 'generation': self.generation,
-                     'url': '/api/audio/' + self.current,
-                     'mode': 'lipsync' if self.current in self.video else 'fixed',
-                     'video_url': '/api/video/' + self.current if self.current in self.video else None}
-            if self.current in self.gestures:
+            ident = self.pending.popleft()
+            gen = self.generation
+            owner = self.owner
+            self.current = ident
+            await self.set_speech_status(ident, 'preparing_playback', gen)
+            event = {'type': 'utterance', 'id': ident, 'generation': gen,
+                     'url': '/api/audio/' + ident,
+                     'mode': 'lipsync' if ident in self.video else 'fixed',
+                     'video_url': '/api/video/' + ident if ident in self.video else None}
+            if ident in self.gestures:
                 event.update(mode='avatar', manifest='/' + avatar_config()['manifest'],
-                             gestures=self.gestures[self.current])
-            await self.owner.send_json(event)
+                             gestures=self.gestures[ident])
+            try:
+                await owner.send_json(event)
+            except (OSError, RuntimeError, WebSocketDisconnect):
+                if self.owner is owner:
+                    self.owner = None
+                    self.ready = False
+                self.audio.pop(ident, None)
+                self.gestures.pop(ident, None)
+                if self.video.pop(ident, None):
+                    await asyncio.to_thread(self.video_runtime.cleanup, ident)
+                self.reserved.discard(ident)
+                if self.current == ident:
+                    self.current = None
+                await self.set_speech_status(ident, 'failed', gen, message='TV disconnected; active speech cancelled')
+                await self.notify({'type': 'tv_status', **self.tv_status()})
 
     async def worker(self):
         while True:
@@ -331,15 +451,16 @@ class Hub:
                         chunks.append((part, await self.speech.synthesize(part)))
                         completed += 1
                         await runtime_status('synthesizing')
-                    audio = join_wavs([wav for _, wav in chunks])
-                    if avatar_config().get('enabled'):
-                        planned = segments
-                        if fill:
-                            # LLMの返答だけ、実際の声の長さに合わせて身ぶりを補う（定型文は書いたまま）。
-                            options = {k: avatar_config()[k] for k in FILL_DEFAULTS if k in avatar_config()}
-                            planned = fill_gestures(segments, avatar_gestures(), wav_duration(audio), options)
+                    avatar_cfg = avatar_config()
+                    raw_bytes = sum(len(wav) for _, wav in chunks)
+                    if fill or len(chunks) > 4 or raw_bytes > 120_000:
+                        audio, gestures = await asyncio.to_thread(
+                            _plan_avatar_utterance, chunks, segments, fill, avatar_cfg)
+                    else:
+                        audio, gestures = _plan_avatar_utterance(chunks, segments, fill, avatar_cfg)
+                    if gestures is not None:
                         if generation == self.generation:
-                            self.gestures[ident] = text_anchors(planned, chunks)
+                            self.gestures[ident] = gestures
                     elif CONFIG.get('video', {}).get('enabled'):
                         self.video_runtime.on_status = runtime_status
                         try:
@@ -347,7 +468,7 @@ class Hub:
                             if generation == self.generation:
                                 self.video[ident] = path
                             else:
-                                self.video_runtime.cleanup(ident)
+                                await asyncio.to_thread(self.video_runtime.cleanup, ident)
                         except Exception as exc:
                             log.exception('Video generation failed: %s', ident)
                             await self.set_speech_status(ident, 'video_fallback', generation, warning=f'Fixed video fallback: {exc}')
@@ -377,14 +498,19 @@ class Hub:
 hub = Hub()
 
 
+def _cleanup_stale_videos(video_runtime):
+    if video_runtime.work.exists():
+        for path in video_runtime.work.iterdir():
+            if path.is_dir() and re.fullmatch('[a-f0-9]{32}', path.name):
+                video_runtime.cleanup(path.name)
+
+
 @asynccontextmanager
 async def lifespan(app):
     global hub
     hub = Hub()
-    if hub.video_runtime.work.exists():
-        for path in hub.video_runtime.work.iterdir():
-            if path.is_dir() and re.fullmatch('[a-f0-9]{32}', path.name):
-                hub.video_runtime.cleanup(path.name)
+    await asyncio.to_thread(_cleanup_stale_videos, hub.video_runtime)
+    await asyncio.to_thread(_preload_avatar_metadata)
     worker = asyncio.create_task(hub.worker())
     captures = asyncio.create_task(gamebar_report.watch())
     yield
@@ -471,7 +597,8 @@ def parse_preset(text):
 
 @app.get('/api/presets')
 async def presets():
-    return [{'label': p['label'], 'text': parse_preset(p['text'])[0]} for p in avatar_config().get('presets', [])]
+    items = avatar_config().get('presets', [])
+    return await asyncio.to_thread(lambda: [{'label': p['label'], 'text': parse_preset(p['text'])[0]} for p in items])
 
 
 @app.post('/api/presets/{index}')
@@ -479,7 +606,7 @@ async def speak_preset(index: int):
     items = avatar_config().get('presets', [])
     if not 0 <= index < len(items):
         raise HTTPException(404, 'Unknown preset')
-    shown, payload = parse_preset(items[index]['text'])
+    shown, payload = await asyncio.to_thread(parse_preset, items[index]['text'])
     ident = await enqueue_speech(hub.generation, payload)
     if not ident:
         raise HTTPException(409, 'Speech queue is full')
@@ -494,7 +621,7 @@ async def chat(request: Request):
     if hub.llm_lock.locked():
         raise HTTPException(409, 'Another LLM request is active')
     generation = hub.generation
-    gestures = avatar_gestures() if avatar_config().get('enabled') else []
+    gestures = await asyncio.to_thread(avatar_gestures) if avatar_config().get('enabled') else []
     tags = GestureTagFilter(gestures) if gestures else None
 
     async def stream():
@@ -573,7 +700,9 @@ async def chat(request: Request):
 
 @app.post('/api/clear')
 async def clear():
-    hub.clear_state()
+    videos = hub.clear_state(cleanup_videos=False)
+    for ident in videos:
+        await asyncio.to_thread(hub.video_runtime.cleanup, ident)
     if hub.llm_task:
         hub.llm_task.cancel()
     if hub.synth_task and not hub.synth_task.cancelling():
@@ -594,9 +723,12 @@ async def audio(ident: str):
 @app.get('/api/video/{ident}')
 async def generated_video(ident: str):
     path = hub.video.get(ident)
-    if path is None or not path.is_file():
+    if path is None:
         raise HTTPException(404, 'Video expired or unavailable')
-    return FileResponse(path, media_type='video/mp4', headers={'Cache-Control': 'no-store'})
+    st = await asyncio.to_thread(_stat_regular_file, path)
+    if st is None:
+        raise HTTPException(404, 'Video expired or unavailable')
+    return FileResponse(path, media_type='video/mp4', headers={'Cache-Control': 'no-store'}, stat_result=st)
 
 
 @app.websocket('/ws')
@@ -647,7 +779,7 @@ async def websocket(ws: WebSocket):
             if hub.owner is not ws:
                 continue
             if event.get('type') == 'video_diag':
-                record_video_diag(event)
+                await record_video_diag_async(event)
                 continue
             if event.get('type') == 'fallback' and event.get('id') == hub.current and event.get('generation') == hub.generation:
                 await hub.set_speech_status(hub.current, 'preparing_playback', hub.generation, warning='Fixed video fallback: ' + event.get('message', 'Video preparation failed'))
@@ -666,7 +798,7 @@ async def websocket(ws: WebSocket):
                     hub.audio.pop(ident, None)
                     hub.gestures.pop(ident, None)
                     if hub.video.pop(ident, None):
-                        hub.video_runtime.cleanup(ident)
+                        await asyncio.to_thread(hub.video_runtime.cleanup, ident)
                     hub.reserved.discard(ident)
                     hub.current = None
             await hub.dispatch()
@@ -681,7 +813,7 @@ async def websocket(ws: WebSocket):
                 hub.audio.pop(hub.current, None)
                 hub.gestures.pop(hub.current, None)
                 if hub.video.pop(hub.current, None):
-                    hub.video_runtime.cleanup(hub.current)
+                    await asyncio.to_thread(hub.video_runtime.cleanup, hub.current)
                 hub.reserved.discard(hub.current)
                 await hub.set_speech_status(hub.current, 'failed', hub.generation, message='TV disconnected; active speech cancelled')
                 hub.current = None
@@ -697,32 +829,101 @@ def review_videos():
     }
 
 
+def _stat_regular_file(path: Path):
+    try:
+        st = os.stat(path)
+        return st if stat.S_ISREG(st.st_mode) else None
+    except OSError:
+        return None
+
+
+def _collect_review_videos():
+    videos = []
+    for ident, (path, label) in review_videos().items():
+        st = _stat_regular_file(path)
+        if st is not None:
+            videos.append({
+                'id': ident, 'label': label, 'bytes': st.st_size,
+                'updated_at': st.st_mtime,
+                'url': f'/api/soulx-review/video/{ident}?v={st.st_mtime_ns}',
+            })
+    return {'videos': videos}
+
+
 @app.get('/api/soulx-review/videos')
 async def review_catalog():
-    return {'videos': [{'id': ident, 'label': label, 'bytes': path.stat().st_size,
-                        'updated_at': path.stat().st_mtime,
-                        'url': f'/api/soulx-review/video/{ident}?v={path.stat().st_mtime_ns}'}
-                       for ident, (path, label) in review_videos().items() if path.is_file()]}
+    return await asyncio.to_thread(_collect_review_videos)
 
 
 @app.get('/api/soulx-review/video/{ident}')
 async def review_video(ident: str):
     entry = review_videos().get(ident)
-    if entry is None or not entry[0].is_file():
+    if entry is None:
         raise HTTPException(404, 'Review video not found')
-    return FileResponse(entry[0], media_type='video/mp4', headers={'Cache-Control': 'no-store'})
+    st = await asyncio.to_thread(_stat_regular_file, entry[0])
+    if st is None:
+        raise HTTPException(404, 'Review video not found')
+    return FileResponse(entry[0], media_type='video/mp4', headers={'Cache-Control': 'no-store'}, stat_result=st)
 
 
-PUBLIC = {'web/index.html', 'web/soulx-review.html', 'web/playback-core.js', 'web/tv-controller.js', 'web/chat-bridge.js',
-          'web/avatar-core.js', 'web/avatar-player.js', TV}
-PUBLIC.update(p.name for p in ROOT.iterdir() if p.suffix.lower() in ('.mp4', '.png'))
-PUBLIC.update(p.relative_to(ROOT).as_posix() for p in (ROOT / 'avatar').rglob('*')
-              if p.suffix.lower() in ('.png', '.json', '.mp4') and p.is_file())
+def _collect_public(root: Path) -> set[str]:
+    public = {'web/index.html', 'web/soulx-review.html', 'web/playback-core.js', 'web/tv-controller.js', 'web/chat-bridge.js',
+              'web/avatar-core.js', 'web/avatar-player.js', TV}
+    with os.scandir(root) as it:
+        for entry in it:
+            if os.path.splitext(entry.name)[1].lower() in ('.mp4', '.png'):
+                public.add(entry.name)
+    avatar_dir = root / 'avatar'
+    if avatar_dir.is_dir():
+        for dirpath, _, filenames in os.walk(avatar_dir):
+            rel_dir = os.path.relpath(dirpath, root).replace(os.sep, '/')
+            for fn in filenames:
+                if os.path.splitext(fn)[1].lower() in ('.png', '.json', '.mp4'):
+                    public.add(f'{rel_dir}/{fn}')
+    return public
+
+
+PUBLIC = _collect_public(ROOT)
+
+
+def _parse_http_date(value: str | None):
+    if not value:
+        return None
+    parts = parsedate_tz(value)
+    if parts is None:
+        return None
+    try:
+        return mktime_tz(parts)
+    except (OverflowError, ValueError):
+        return None
+
+
+def _is_not_modified(response_headers, request_headers) -> bool:
+    if_none_match = request_headers.get('if-none-match')
+    if if_none_match:
+        if if_none_match.strip() == '*':
+            return True
+        etag = response_headers['etag']
+        return etag in (tag.strip().removeprefix('W/') for tag in if_none_match.split(','))
+    if_modified_since = _parse_http_date(request_headers.get('if-modified-since'))
+    last_modified = _parse_http_date(response_headers.get('last-modified'))
+    return if_modified_since is not None and last_modified is not None and if_modified_since >= last_modified
+
+
+async def _static_file_response(request: Request, file_path: Path, headers: dict[str, str] | None = None):
+    st = await asyncio.to_thread(_stat_regular_file, file_path)
+    if st is None:
+        raise HTTPException(404, 'Asset not found')
+    response = FileResponse(file_path, headers=headers, stat_result=st)
+    if request.method in ('GET', 'HEAD') and _is_not_modified(response.headers, request.headers):
+        not_modified_headers = {k: v for k, v in response.headers.items() if k in ('etag', 'last-modified', 'cache-control')}
+        return Response(status_code=304, headers=not_modified_headers)
+    return response
 
 
 @app.get('/')
-async def index():
-    return FileResponse(ROOT / 'web/index.html', headers={'Cache-Control': 'no-cache'})
+async def index(request: Request):
+    return await _static_file_response(request, ROOT / 'web/index.html', {'Cache-Control': 'no-cache'})
 
 
 @app.get('/ブラウン管TV_映像エディター_XYZデバッグ版.html')
@@ -732,10 +933,11 @@ async def legacy_tv(request: Request):
 
 
 @app.get('/{path:path}')
-async def assets(path: str):
+async def assets(request: Request, path: str):
     if path not in PUBLIC:
         raise HTTPException(404, 'Asset not found')
-    return FileResponse(ROOT / path, headers={'Cache-Control': 'no-cache'} if Path(path).suffix in ('.html', '.js') else None)
+    return await _static_file_response(
+        request, ROOT / path, {'Cache-Control': 'no-cache'} if Path(path).suffix in ('.html', '.js') else None)
 
 
 if __name__ == '__main__':
