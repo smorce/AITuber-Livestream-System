@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthDraws,mouthAliases,homeReturn,videoSeek,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeek,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
 
  function loadImage(url){
@@ -58,11 +58,15 @@
    const graph=await response.json();
    // 同じファイルの口（ロゼの い・う・お・半分）は同じ画像を共有する（同じ絵かを画像の一致で判定するため）。
    const mouths={},images=new Map();
-   for(const [shape,file] of Object.entries(graph.mouths||{})){
-     const href=new URL(file,url).href;
-     if(!images.has(href))images.set(href,await loadImage(href));
-     mouths[shape]=images.get(href);
-   }
+   const entries=Object.entries(graph.mouths||{}).map(([shape,file])=>[shape,new URL(file,url).href]);
+   // 並列に読んでも、失敗時に報告する素材は従来どおり一覧の先頭から選ぶ。
+   for(const [,href] of entries)if(!images.has(href))images.set(href,loadImage(href).then(image=>({image}),error=>({error})));
+   const results=await Promise.all(entries.map(([,href])=>images.get(href)));
+   entries.forEach(([shape],i)=>{
+     const {image,error}=results[i];
+     if(error)throw error;
+     mouths[shape]=image;
+   });
    if(!mouths.closed)throw new Error('キーフレーム動画の口の絵がありません: 口 closed');
    for(const clip of graph.clips)clip.src=new URL(clip.file,url).href;
    const rest=graph.clips.findIndex(c=>c.from===graph.home);
@@ -79,8 +83,13 @@
  function clipElement(video,index,slot=0){
    const clip=video.graph.clips[index];
    video.loaded=[index,...video.loaded.filter(i=>i!==index)];
+   const first=!clip.elements;
    clip.elements??=[];
-   clip.elements[slot]??=Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src:clip.src});
+   if(!clip.elements[slot]){
+     clip.elements[slot]=Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src:clip.src});
+     // 初めて使う前に、全コマの口座標の平滑化を済ませる。
+     if(first&&clip.frames?.length)mouthPoseAt(clip,0);
+   }
    for(const old of video.loaded.splice(VIDEO_KEEP)){
      const c=video.graph.clips[old];
      c.elements=c.elements.map(e=>{
@@ -134,19 +143,22 @@
  }
  function frameState(item,position,now){
    const speech=item.speech,playing=speech&&Number.isFinite(position)&&position<speech.duration;
-   const {jaw,...mouth}=mouthState(speech,position);
+   const {opening,mouth,previousMouth,mouthMix,jaw}=mouthState(speech,position);
    if(item.character.video){
      const video=item.character.video,at=speech?position+speech.lead:null;
-     const shown=speech?{...videoAt(speech.plan,at),plan:speech.plan,at}:{clip:video.rest,slot:0,time:video.graph.clips[video.rest].in??0,hold:true,rate:1};
      // あごは口の開きに合わせ、胸の呼吸は予定の始めから終わりまで（両端で0）。
      const breath=speech&&Number.isFinite(position)?videoBreath(position+speech.lead,speech.plan[speech.plan.length-1].end):0;
      const home=speech&&Number.isFinite(position)?homeReturn(video.graph,speech.plan,at,position>=speech.duration):null;
-     return {...shown,...mouth,jaw,breath,homing:!!home,homeDone:!!home?.done};
+     if(!speech)return {clip:video.rest,slot:0,time:video.graph.clips[video.rest].in??0,hold:true,rate:1,
+       opening,mouth,previousMouth,mouthMix,jaw,breath,homing:false,homeDone:false};
+     const shown=videoAt(speech.plan,at);
+     return {clip:shown.clip,slot:shown.slot,time:shown.time,hold:shown.hold,rate:shown.rate,plan:speech.plan,at,
+       opening,mouth,previousMouth,mouthMix,jaw,breath,homing:!!home,homeDone:!!home?.done};
    }
    const pose=playing?timelineAt(speech.timeline,position):{name:'neutral',previous:'neutral',mix:1};
    const eyes=eyesAt(now),gaze=playing?gazeAt(speech.gaze,position):'camera',c=item.character;
    const motion=playing?bodyMotion(now,position,speech.duration):{scale:1,angle:0};
-   return {pose:pose.name,previous:pose.previous,mix:pose.mix,...motion,...mouth,gaze,
+   return {pose:pose.name,previous:pose.previous,mix:pose.mix,scale:motion.scale,angle:motion.angle,opening,mouth,previousMouth,mouthMix,gaze,
      eyes:eyesFor(c,pose.name,eyes,gaze),previousEyes:eyesFor(c,pose.previous,eyes,gaze)};
  }
  function blank(character){
@@ -160,10 +172,9 @@
  }
  // 姿勢の部品・口・目を1枚にまとめた絵。組み合わせごとに作り置く。
  // 閉じた口で元の唇を覆い、同じ中心に発話中の口を重ねる。
- function drawMouth(ctx,face,shape,x,y,w,h,opening){
-   const image=mouthImage(face,shape);
+ function drawMouth(ctx,image,closed,shape,x,y,w,h,opening){
    if(shape==='closed'||opening===1){ctx.drawImage(image,x,y,w,h);return;}
-   if(opening<1)ctx.drawImage(face.mouths.closed,x,y,w,h);
+   if(opening<1)ctx.drawImage(closed,x,y,w,h);
    ctx.drawImage(image,x,y+h*(1-opening)/2,w,h*opening);
  }
  function poseLayer(character,name,mouth,eyes,opening=1){
@@ -176,7 +187,7 @@
    if(face){
      // 口の部品の縁が目の近くまで届いても、目閉じが消えないよう目を後に描く。
      const r=face.mouth;
-     drawMouth(ctx,face,mouth,r.x,r.y,r.width,r.height,opening);
+     drawMouth(ctx,mouthImage(face,mouth),face.mouths.closed,mouth,r.x,r.y,r.width,r.height,opening);
      if(eyes!=='open')ctx.drawImage(face.eyes[eyes],0,0,width,height);
    }
    if(character.layers.size>=64)character.layers.delete(character.layers.keys().next().value);
@@ -226,7 +237,8 @@
      if(Math.abs(element.playbackRate-rate)>.01)element.playbackRate=rate;
      if(element.paused)element.play().catch(()=>{});
    }
-   video.planned={file:clip.file,time:state.time,hold:!!state.hold,plan:state.plan,homing:!!state.homing};
+   const planned=video.planned??={};
+   planned.file=clip.file;planned.time=state.time;planned.hold=!!state.hold;planned.plan=state.plan;planned.homing=!!state.homing;
    watchFrames(video,element,clip,state);
    // シーク中も、最後に描けた素の映像とその口座標を使って、音声側の口だけ描き直す。
    const {canvas}=character,ctx=canvas.getContext('2d'),stuckClip=video.frameClip,stuckAt=video.frameTime;
@@ -244,6 +256,9 @@
        video.bodyFrame??=blank(character);
        video.bodyFrame.getContext('2d').drawImage(element,0,0,canvas.width,canvas.height);
        video.framePose=mouthPoseAt(clip,shown);
+       video.frameMatrix=mouthMatrix(video.framePose,0,0);
+       video.frameWeights=faceWeights(clip,shown);
+       video.chinCenter=video.cheekCenter=null;
        video.poseElement=element;video.poseTime=shown;video.poseClip=clip;
      }
    }
@@ -251,24 +266,30 @@
    video.stall=videoStall(video.stall,{now:performance.now()/1000,drawn,playing:!!state.plan&&!state.hold});
    if(video.stall.ended&&stuckClip){
      const record={seconds:+video.stall.ended.toFixed(3),file:stuckClip.file,stuckAt:+stuckAt.toFixed(3),next:clip.file,planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3),at:new Date().toISOString()};
-     video.stalls=[...(video.stalls??[]),record].slice(-VIDEO_STALL_LOG);
+     video.stalls=video.stalls?.slice(1-VIDEO_STALL_LOG)??[];
+     video.stalls.push(record);
      videoListener?.('stall',{clip:record.file,seconds:record.seconds,stuckAt:record.stuckAt,next:record.next,planned:record.planned,current:record.current},Date.now());
      console.warn('アバターの体の映像が止まりました',record);
    }
-   if(!video.bodyFrame)return renderStill(character,{...state,pose:'neutral',eyes:'open'});
+   if(!video.bodyFrame)return renderStill(character,state,'neutral','open');
    ctx.setTransform(1,0,0,1,0,0);
    ctx.drawImage(video.bodyFrame,0,0);
    const mouthPose=moveFace(character,ctx,state);
-   const draw=(shape,alpha)=>{
-     const {width,height}=mouthImage(video,shape);
-     ctx.globalAlpha=alpha;ctx.setTransform(...mouthMatrix(mouthPose,width,height));
-     drawMouth(ctx,video,shape,0,0,width,height,state.opening??1);
-   };
-   const mix=state.mouthMix??1,same=mouthImage(video,state.previousMouth)===mouthImage(video,state.mouth);
-   for(const [shape,alpha] of mouthDraws(state.previousMouth,state.mouth,mix,same))draw(shape,alpha);
+   const mix=state.mouthMix??1,opening=state.opening??1;
+   const previous=mouthImage(video,state.previousMouth),current=mouthImage(video,state.mouth);
+   const fade=mix<1&&previous!==current;
+   if(fade)drawVideoMouth(ctx,video,mouthPose,previous,state.previousMouth,1,opening);
+   drawVideoMouth(ctx,video,mouthPose,current,state.mouth,fade?mix:1,opening);
    ctx.globalAlpha=1;ctx.setTransform(1,0,0,1,0,0);
    character.lastKey=null;canvas.frameVersion++;
    return canvas;
+ }
+ function drawVideoMouth(ctx,video,pose,image,shape,alpha,opening){
+   const {width:w,height:h}=image,matrix=video.frameMatrix,c=matrix[0],s=matrix[1];
+   ctx.globalAlpha=alpha;
+   // 回転と拡大は表示中のコマで共有し、画像サイズとあごの移動をここで反映する。
+   ctx.setTransform(c,s,matrix[2],c,pose.x+.5-c*w/2+s*h/2,pose.y+.5-s*w/2-c*h/2);
+   drawMouth(ctx,image,video.mouths.closed,shape,0,0,w,h,opening);
  }
  // 動画の上で、あご・右の頬の下（画面の右。左の頬は手が触れる身ぶりがあるので動かさない）と、胸（服の中のボタンのまわり）を少しずらす。
  // 位置は口の枠の中心から、基準の絵の画素で（口の大きさ・傾きに合わせる）。手で隠れているコマ（faceWeights）は動かさない。
@@ -277,19 +298,22 @@
  const JAW_PX=1.8,CHEEK_PX=.8;
  function moveFace(character,ctx,state){
    const video=character.video,pose=video.framePose;
-   if(!video.poseClip)return pose;
-   const weights=faceWeights(video.poseClip,video.poseTime);
+   const weights=video.frameWeights;
+   if(!weights)return pose;
    const chest=(state.breath??0)*weights.chest,jaw=(state.jaw??0)*weights.chin;
    // 胸は体なので、顔の傾きでは回さない（上へ持ち上げる＝吸う）。
-   if(chest>.01)shiftPatch(character,ctx,{x:pose.x+FACE_CHEST.x*pose.scale,y:pose.y+FACE_CHEST.y*pose.scale},FACE_CHEST.rx*pose.scale,FACE_CHEST.ry*pose.scale,0,0,-chest*pose.scale);
+   if(chest>.01)shiftPatch(character,ctx,pose.x+FACE_CHEST.x*pose.scale,pose.y+FACE_CHEST.y*pose.scale,FACE_CHEST.rx*pose.scale,FACE_CHEST.ry*pose.scale,0,0,-chest*pose.scale);
    if(!(jaw>.005))return pose;
-   const down=k=>{const p=faceSpot(pose,0,k);return {x:p.x-pose.x,y:p.y-pose.y};},angle=pose.angle*Math.PI/180;
-   for(const [spot,px] of [[FACE_CHIN,JAW_PX],[FACE_CHEEK,CHEEK_PX]]){
-     const d=down(px*jaw);
-     shiftPatch(character,ctx,faceSpot(pose,spot.x,spot.y),spot.rx*pose.scale,spot.ry*pose.scale,angle,d.x,d.y);
-   }
-   const d=down(JAW_PX*jaw/2);
-   return {...pose,x:pose.x+d.x,y:pose.y+d.y};
+   const angle=pose.angle*Math.PI/180,c=video.frameMatrix[0],s=video.frameMatrix[1];
+   const chin=video.chinCenter??=faceSpot(pose,FACE_CHIN.x,FACE_CHIN.y);
+   const cheek=video.cheekCenter??=faceSpot(pose,FACE_CHEEK.x,FACE_CHEEK.y);
+   // faceSpot の座標から元の中心を引く順序を保ち、端数処理を揃える。
+   const x=pose.x+c*0,y=pose.y+s*0,chinDown=JAW_PX*jaw,cheekDown=CHEEK_PX*jaw;
+   shiftPatch(character,ctx,chin.x,chin.y,FACE_CHIN.rx*pose.scale,FACE_CHIN.ry*pose.scale,angle,(x-s*chinDown)-pose.x,(y+c*chinDown)-pose.y);
+   shiftPatch(character,ctx,cheek.x,cheek.y,FACE_CHEEK.rx*pose.scale,FACE_CHEEK.ry*pose.scale,angle,(x-s*cheekDown)-pose.x,(y+c*cheekDown)-pose.y);
+   const mouth=video.shiftedMouth??={};
+   mouth.x=pose.x+((x-s*(chinDown/2))-pose.x);mouth.y=pose.y+((y+c*(chinDown/2))-pose.y);
+   return mouth;
  }
  // 楕円（中心 center・半径 rx/ry・傾き angle）の中の素の映像を (dx, dy) ずらして重ねる。縁はぼかした楕円（FACE_MASK）で消えていくので、
  // 中心ほどずれ、外側は元のまま。画素の読み出しはせず、作業用の Canvas に描いてから重ねる。
@@ -304,15 +328,15 @@
      return mask;
    };
  })();
- function shiftPatch(character,ctx,center,rx,ry,angle,dx,dy){
-   const size=Math.ceil(2*Math.max(rx,ry))+4,x=Math.round(center.x-size/2),y=Math.round(center.y-size/2);
+ function shiftPatch(character,ctx,cx,cy,rx,ry,angle,dx,dy){
+   const size=Math.ceil(2*Math.max(rx,ry))+4,x=Math.round(cx-size/2),y=Math.round(cy-size/2);
    const scratch=character.video.scratch??=document.createElement('canvas');
    if(scratch.width<size||scratch.height<size){scratch.width=Math.max(scratch.width,size);scratch.height=Math.max(scratch.height,size);}
    const s=scratch.getContext('2d');
    s.setTransform(1,0,0,1,0,0);s.globalCompositeOperation='copy';
    s.drawImage(character.video.bodyFrame,x-dx,y-dy,size,size,0,0,size,size);
    s.globalCompositeOperation='destination-in';
-   s.translate(center.x-x,center.y-y);s.rotate(angle);s.drawImage(FACE_MASK(),-rx,-ry,2*rx,2*ry);
+   s.translate(cx-x,cy-y);s.rotate(angle);s.drawImage(FACE_MASK(),-rx,-ry,2*rx,2*ry);
    s.setTransform(1,0,0,1,0,0);s.globalCompositeOperation='source-over';
    ctx.drawImage(scratch,0,0,size,size,x,y,size,size);
  }
@@ -348,7 +372,7 @@
      watch=video.frameWatch={element,mediaTime:element.currentTime,at:now,seen:framesSeen.has(element),reported:0};
      const frame=(_,meta)=>{
        if(video.frameWatch!==watch)return;
-       Object.assign(watch,{mediaTime:meta.mediaTime,at:performance.now()/1000,seen:true,fresh:true});framesSeen.add(element);
+       watch.mediaTime=meta.mediaTime;watch.at=performance.now()/1000;watch.seen=true;watch.fresh=true;framesSeen.add(element);
        watch.handle=element.requestVideoFrameCallback(frame);
      };
      watch.handle=element.requestVideoFrameCallback(frame);
@@ -371,13 +395,14 @@
  function render(character,state){
    return character.video?renderVideo(character,state):renderStill(character,state);
  }
- function renderStill(character,state){
-   const mix=state.mix??1,previous=state.previous??state.pose;
+ function renderStill(character,state,pose=state.pose,eyes=state.eyes){
+   const mix=state.mix??1,previous=state.previous??pose;
    const scale=state.scale??1,angle=state.angle??0;
    const mouthMix=state.mouthMix??1;
    // 姿勢画像のキャッシュが微小な開き幅の差で増え続けないよう段階化する。
    const opening=Math.round((state.opening??1)*16)/16;
-   const key=[opening,state.pose,previous,mix.toFixed(3),state.mouth,state.previousMouth,mouthMix.toFixed(3),state.eyes,state.previousEyes,scale,angle].join('|');
+   const key=opening+'|'+(pose??'')+'|'+(previous??'')+'|'+mix.toFixed(3)+'|'+(state.mouth??'')+'|'+
+     (state.previousMouth??'')+'|'+mouthMix.toFixed(3)+'|'+(eyes??'')+'|'+(state.previousEyes??'')+'|'+scale+'|'+angle;
    if(key===character.lastKey)return character.canvas;
    const {canvas,view}=character,ctx=canvas.getContext('2d'),{width,height}=character.manifest.size;
    ctx.setTransform(1,0,0,1,-view.x,-view.y);
@@ -389,12 +414,12 @@
      ctx.translate(width/2,height);ctx.rotate(angle*Math.PI/180);ctx.scale(scale,scale);ctx.translate(-width/2,-height);
    }
    ctx.drawImage(character.background,0,0,width,height);
-   let current=poseLayer(character,state.pose,state.mouth,state.eyes,opening);
+   let current=poseLayer(character,pose,state.mouth,eyes,opening);
    // 口の形の切り替わり（姿勢の重ね合わせ中は省く）
-   if(mouthMix<1&&!(mix<1&&previous!==state.pose))
-     current=mixed(character.mouthCanvas??=blank(character),poseLayer(character,state.pose,state.previousMouth,state.eyes,opening),current,mouthMix);
-   ctx.drawImage(mix<1&&previous!==state.pose
-     ?mixed(character.mixCanvas??=blank(character),poseLayer(character,previous,state.mouth,state.previousEyes??state.eyes,opening),current,mix)
+   if(mouthMix<1&&!(mix<1&&previous!==pose))
+     current=mixed(character.mouthCanvas??=blank(character),poseLayer(character,pose,state.previousMouth,eyes,opening),current,mouthMix);
+   ctx.drawImage(mix<1&&previous!==pose
+     ?mixed(character.mixCanvas??=blank(character),poseLayer(character,previous,state.mouth,state.previousEyes??eyes,opening),current,mix)
      :current,0,0,width,height);
    character.lastKey=key;canvas.frameVersion++;
    return canvas;
