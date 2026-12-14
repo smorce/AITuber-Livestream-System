@@ -165,25 +165,47 @@
    }
    return out;
  }
+ function stereoSample(left,right){
+   // 旧平均と同じく +0 から始め、チャンネルごとの加算直後に丸める。
+   return Math.fround(Math.fround(0+left/2)+right/2);
+ }
  function mouthTrack(channels,sampleRate,threshold=THRESHOLDS.half){
    const channel=channels[0],length=channel?.length||0,db=[];
+   const right=channels.length===2&&channel instanceof Float32Array&&channels[1] instanceof Float32Array?channels[1]:null;
    let mono=channel;
    // RMS は二乗し、母音判定は +0 から加算するので、入力の -0 が残っても結果は同じ。
-   if(channels.length!==1||!(channel instanceof Float32Array)){
+   if(!right&&(channels.length!==1||!(channel instanceof Float32Array))){
      mono=new Float32Array(length);
      for(const data of channels)for(let i=0;i<length;i++)mono[i]+=data[i]/channels.length;
    }
    const frame=sampleRate/SHAPE_RATE,span=Math.round(sampleRate*.04);
    for(let i=0;i*frame<length;i++){
      const start=Math.round(i*frame),end=Math.min(length,Math.round((i+1)*frame));
-     let sum=0;for(let j=start;j<end;j++)sum+=mono[j]*mono[j];
+     let sum=0;
+     if(right){
+       for(let j=start;j<end;j++){
+         const sample=stereoSample(channel[j],right[j]);
+         sum+=sample*sample;
+       }
+     }else{
+       for(let j=start;j<end;j++)sum+=mono[j]*mono[j];
+     }
      db.push(end>start&&sum>0?10*Math.log10(sum/(end-start)):-Infinity);
    }
    // 開いたコマの母音は、コマの真ん中 40ms で判定する。
+   let mixedWindow;
    const shapes=mouthOpenings(db,threshold).map((state,i)=>{
      if(state!=='open')return state;
-     const start=Math.max(0,Math.round((i+.5)*frame-span/2)),segment=mono.subarray(start,Math.min(length,start+span));
-     return segment.length>=span/2?vowelOf(segment,sampleRate):'closed';
+     const start=Math.max(0,Math.round((i+.5)*frame-span/2)),end=Math.min(length,start+span);
+     if(!right){
+       const segment=mono.subarray(start,end);
+       return segment.length>=span/2?vowelOf(segment,sampleRate):'closed';
+     }
+     const size=end-start;
+     if(size<span/2)return 'closed';
+     mixedWindow??=new Float32Array(Math.min(length,span));
+     for(let j=0;j<size;j++)mixedWindow[j]=stereoSample(channel[start+j],right[start+j]);
+     return vowelOf(size===mixedWindow.length?mixedWindow:mixedWindow.subarray(0,size),sampleRate);
    });
    // 同じ母音を発している間も、声の強弱であごの開きが変わる。安定した長音には周期運動を足さない。
    const openings=db.map(d=>.58+.47*Math.max(0,Math.min(1,(d-threshold)/30)));

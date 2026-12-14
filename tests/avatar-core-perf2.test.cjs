@@ -100,3 +100,54 @@ test('mouthTrack のモノラル出力は -0 と NaN を含むときも平均化
     assert.ok(Object.is(voice[1],NaN));
   }
 });
+
+// +0 から始め、各チャンネルを元の順で足すたびに Float32 に丸める。
+function legacyStereoMix(channels){
+  const mixed=new Float32Array(channels[0].length);
+  for(const channel of channels){
+    for(let i=0;i<mixed.length;i++)mixed[i]=mixed[i]+channel[i]/channels.length;
+  }
+  return mixed;
+}
+
+test('mouthTrack のステレオ出力は旧平均をモノラルに与えた出力とビット一致する',()=>{
+  for(const rate of [24000,44100,48000]){
+    const [left,right]=bench.speechChannels(rate,2.1,2,317);
+    const specialLeft=left.slice(),specialRight=right.slice();
+    specialLeft.set([-0,0,NaN],0);
+    specialRight.set([-0,-0,1],0);
+    specialRight[rate]=NaN;
+    specialLeft.fill(-0,rate/2,rate);
+    specialRight.fill(-0,rate/2,rate);
+    const nearCancelLeft=new Float32Array(rate/4).fill(1);
+    const nearCancelRight=new Float32Array(rate/4).fill(-1+2**-24);
+    const tinyLeft=new Float32Array(rate/4).fill(3*2**-149);
+    const tinyRight=new Float32Array(rate/4).fill(-(2**-149));
+    const cases=[
+      ['asymmetric',[left,right]],
+      ['empty',[new Float32Array(0),right]],
+      ['silent',[new Float32Array(rate/4),new Float32Array(rate/4)]],
+      ['signed-zero-and-nan',[specialLeft,specialRight]],
+      ['cancellation',[nearCancelLeft,nearCancelRight]],
+      ['subnormal-rounding',[tinyLeft,tinyRight]],
+      ['short-final-window',[new Float32Array(Math.round(rate*.51)).fill(.125),right]],
+      ['usable-final-window',[new Float32Array(Math.round(rate*.53)).fill(.125),right]],
+      ['short-right',[left,right.subarray(0,right.length-17)]],
+      ['empty-right',[left,new Float32Array(0)]],
+    ];
+    for(const [name,channels] of cases){
+      const mixed=legacyStereoMix(channels);
+      for(const threshold of [undefined,-50,-900,NaN]){
+        const label=`${name} at ${rate} Hz (threshold ${threshold})`;
+        const expected=core.mouthTrack([mixed],rate,threshold);
+        const actual=core.mouthTrack(channels,rate,threshold);
+        assert.deepEqual(actual.shapes,expected.shapes,`${label}: shapes`);
+        assert.deepEqual(
+          new BigUint64Array(Float64Array.from(actual.openings).buffer),
+          new BigUint64Array(Float64Array.from(expected.openings).buffer),
+          `${label}: opening bits`,
+        );
+      }
+    }
+  }
+});
