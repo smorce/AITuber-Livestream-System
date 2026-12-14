@@ -27,6 +27,7 @@ class FakeWebSocket:
         self.headers = {'origin': 'http://testserver', 'host': 'testserver'}
         self.query_params = query or {}
         self.sent = []
+        self.outbox = asyncio.Queue()
         self.inbox = asyncio.Queue()
         self.fail_send = fail_send
 
@@ -40,6 +41,7 @@ class FakeWebSocket:
         if self.fail_send:
             raise WebSocketDisconnect(1006)
         self.sent.append(data)
+        self.outbox.put_nowait(data)
 
     async def receive_json(self):
         item = await self.inbox.get()
@@ -215,6 +217,339 @@ def test_monitor_whose_first_send_fails_is_released(monkeypatch):
         with suppress(WebSocketDisconnect, RuntimeError):
             await server.websocket(ws)
         assert ws not in hub.monitors
+    asyncio.run(run())
+
+
+# 第3便の競合を、削除や送信の待機点で止めて検証する。
+
+async def _sent(ws, kind):
+    async with asyncio.timeout(5):
+        while (event := await ws.outbox.get())['type'] != kind:
+            pass
+    return event
+
+
+async def _connect(query=None):
+    ws = FakeWebSocket(query)
+    task = asyncio.create_task(server.websocket(ws))
+    await _sent(ws, 'hello')
+    return ws, task
+
+
+async def _flush(ws):
+    ws.inbox.put_nowait({'type': 'ping'})
+    await _sent(ws, 'pong')
+
+
+def _pause_send(monkeypatch, ws, matches):
+    entered, release = asyncio.Event(), asyncio.Event()
+    send = ws.send_json
+
+    async def send_json(event):
+        if matches(event):
+            entered.set()
+            await release.wait()
+        await send(event)
+
+    monkeypatch.setattr(ws, 'send_json', send_json)
+    return entered, release
+
+
+def _new_race_hub(monkeypatch):
+    hub = Hub()
+    monkeypatch.setattr(server, 'hub', hub)
+    monkeypatch.setattr(hub.video_runtime, 'cleanup', lambda ident: None)
+    return hub
+
+
+def _pending_video(hub, ident):
+    hub.pending.append(ident)
+    hub.audio[ident] = b'audio'
+    hub.video[ident] = Path(ident + '.mp4')
+    hub.reserved.add(ident)
+
+
+def _assert_active_video(hub, ident, phase):
+    assert hub.current == ident
+    assert hub.audio[ident] == b'audio'
+    assert hub.video[ident] == Path(ident + '.mp4')
+    assert ident in hub.reserved
+    assert hub.speech_states[ident]['phase'] == phase
+
+
+def _chat_rows(ws):
+    # チャットは snapshot で表示を全消去し、同じ世代の状態だけを表示する。
+    states = {}
+    generation = 0
+    for event in ws.sent:
+        if event['type'] == 'speech_snapshot':
+            generation = event['generation']
+            states = {state['id']: state['phase'] for state in event['states']}
+        if event['type'] == 'speech_status' and event['generation'] == generation:
+            states[event['id']] = event['phase']
+    return states
+
+
+@pytest.mark.parametrize('second_clear', [False, True])
+def test_clear_notifies_before_delivery_during_video_cleanup(monkeypatch, second_clear):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        cleanup, started, release, calls = _blocking_cleanup()
+        monkeypatch.setattr(hub.video_runtime, 'cleanup', cleanup)
+        tv, _ = await _connect()
+        chat, _ = await _connect({'role': 'chat'})
+        _pending_video(hub, 'old')
+        tv.inbox.put_nowait({'type': 'ready', 'ready': True})
+        await _sent(tv, 'utterance')
+
+        clearing = asyncio.create_task(server.clear())
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            if second_clear:
+                assert await server.clear() == {'generation': 2}
+            generation = 2 if second_clear else 1
+            _pending_video(hub, 'new')
+            await hub.dispatch()
+            assert (await _sent(tv, 'utterance'))['id'] == 'new'
+            tv.inbox.put_nowait({'type': 'started', 'id': 'new', 'generation': generation})
+            await _flush(tv)
+        finally:
+            release.set()
+        assert await clearing == {'generation': generation}
+
+        sequence = [(event['type'], event['generation']) for event in tv.sent
+                    if event['type'] in ('clear', 'utterance')]
+        assert sequence == [('utterance', 0), *[('clear', n) for n in range(1, generation + 1)],
+                            ('utterance', generation)]
+        assert [event['generation'] for event in chat.sent
+                if event['type'] == 'speech_snapshot'] == list(range(generation + 1))
+        assert _chat_rows(chat) == {'new': 'playing'}
+        _assert_active_video(hub, 'new', 'playing')
+        assert calls == ['old']
+
+    asyncio.run(run())
+
+
+def test_clear_notifications_and_delivery_stay_ordered_during_send(monkeypatch):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        tv, _ = await _connect()
+        chat, _ = await _connect({'role': 'chat'})
+        entered, release = _pause_send(
+            monkeypatch, chat, lambda e: e['type'] == 'speech_snapshot' and e['generation'] == 1)
+        tv.inbox.put_nowait({'type': 'ready', 'ready': True})
+        await _flush(tv)
+
+        first = asyncio.create_task(server.clear())
+        await asyncio.wait_for(entered.wait(), 5)
+        second_started = asyncio.Event()
+
+        async def clear_again():
+            second_started.set()
+            return await server.clear()
+
+        second = asyncio.create_task(clear_again())
+        try:
+            await second_started.wait()
+            assert hub.generation == 1
+        finally:
+            release.set()
+        assert await first == {'generation': 1}
+        assert await second == {'generation': 2}
+        _pending_video(hub, 'new')
+        await hub.dispatch()
+        assert [e['generation'] for e in chat.sent if e['type'] == 'speech_snapshot'] == [0, 1, 2]
+        assert [(e['type'], e['generation']) for e in tv.sent if e['type'] in ('clear', 'utterance')] == [
+            ('clear', 1), ('clear', 2), ('utterance', 2)]
+
+    asyncio.run(run())
+
+
+def test_new_delivery_waits_for_clear_snapshot(monkeypatch):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        tv, _ = await _connect()
+        chat, _ = await _connect({'role': 'chat'})
+        entered, release = _pause_send(
+            monkeypatch, chat, lambda e: e['type'] == 'speech_snapshot' and e['generation'] == 1)
+        hub.ready = True
+        clearing = asyncio.create_task(server.clear())
+        await asyncio.wait_for(entered.wait(), 5)
+        _pending_video(hub, 'new')
+        dispatching = asyncio.Event()
+
+        async def dispatch():
+            dispatching.set()
+            await hub.dispatch()
+
+        delivery = asyncio.create_task(dispatch())
+        try:
+            await dispatching.wait()
+            assert all(e['type'] != 'utterance' for e in tv.sent)
+        finally:
+            release.set()
+        await clearing
+        await delivery
+        assert (await _sent(tv, 'utterance'))['id'] == 'new'
+        assert _chat_rows(chat) == {'new': 'preparing_playback'}
+
+    asyncio.run(run())
+
+
+def test_clear_waits_for_utterance_already_in_send(monkeypatch):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        tv, _ = await _connect()
+        entered, release = _pause_send(monkeypatch, tv, lambda e: e['type'] == 'utterance')
+        hub.ready = True
+        _pending_video(hub, 'old')
+        hub.video.pop('old')
+        delivery = asyncio.create_task(hub.dispatch())
+        await asyncio.wait_for(entered.wait(), 5)
+        clearing = asyncio.Event()
+
+        async def clear():
+            clearing.set()
+            return await server.clear()
+
+        clear_task = asyncio.create_task(clear())
+        try:
+            await clearing.wait()
+            assert all(e['type'] != 'clear' for e in tv.sent)
+        finally:
+            release.set()
+        await delivery
+        assert await clear_task == {'generation': 1}
+        assert [(e['type'], e['generation']) for e in tv.sent if e['type'] in ('clear', 'utterance')] == [
+            ('utterance', 0), ('clear', 1)]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('role, kind', [('tv', 'hello'), ('chat', 'speech_snapshot')])
+def test_clear_preserves_generation_during_initial_send(monkeypatch, role, kind):
+    async def run():
+        _new_race_hub(monkeypatch)
+        ws = FakeWebSocket({'role': role})
+        entered, release = _pause_send(monkeypatch, ws, lambda e: e['type'] == kind and e['generation'] == 0)
+        asyncio.create_task(server.websocket(ws))
+        await asyncio.wait_for(entered.wait(), 5)
+        clearing = asyncio.Event()
+
+        async def clear():
+            clearing.set()
+            return await server.clear()
+
+        clear_task = asyncio.create_task(clear())
+        await clearing.wait()
+        release.set()
+        await clear_task
+        await _sent(ws, kind)
+        if role == 'chat':
+            await _flush(ws)
+        queued = [e['generation'] for e in ws.sent if 'generation' in e]
+        assert queued[-1] == 1
+        assert queued == sorted(queued)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('interrupt', ['clear', 'disconnect'])
+def test_dispatch_rechecks_utterance_after_status_notification(monkeypatch, interrupt):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        tv, tv_task = await _connect()
+        chat, _ = await _connect({'role': 'chat'})
+        entered, release = _pause_send(
+            monkeypatch, chat, lambda e: e['type'] == 'speech_status' and e['phase'] == 'preparing_playback')
+        _pending_video(hub, 'old')
+        hub.ready = True
+        old_delivery = asyncio.create_task(hub.dispatch())
+        await asyncio.wait_for(entered.wait(), 5)
+        try:
+            if interrupt == 'clear':
+                await server.clear()
+            else:
+                tv.inbox.put_nowait(WebSocketDisconnect(1006))
+                await asyncio.wait_for(tv_task, 5)
+        finally:
+            release.set()
+        await old_delivery
+        assert all(e['type'] != 'utterance' for e in tv.sent)
+
+    asyncio.run(run())
+
+
+def test_failed_hello_cannot_release_disconnecting_owners_utterance(monkeypatch):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        cleanup, started, release, calls = _blocking_cleanup()
+        monkeypatch.setattr(hub.video_runtime, 'cleanup', cleanup)
+        old, old_task = await _connect()
+        _pending_video(hub, 'old')
+        old.inbox.put_nowait({'type': 'ready', 'ready': True})
+        await _sent(old, 'utterance')
+        old.inbox.put_nowait({'type': 'started', 'id': 'old', 'generation': 0})
+        await _flush(old)
+
+        old.inbox.put_nowait(WebSocketDisconnect(1006))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            before = (hub.speech_states['old'].copy(), hub.audio.copy(),
+                      hub.video.copy(), hub.gestures.copy(), hub.reserved.copy())
+            await server.websocket(FakeWebSocket(fail_send=True))
+            assert (hub.speech_states['old'], hub.audio, hub.video,
+                    hub.gestures, hub.reserved) == before
+            assert hub.current is None and hub.owner is None and not hub.ready
+            new, _ = await _connect()
+            _pending_video(hub, 'new')
+            new.inbox.put_nowait({'type': 'ready', 'ready': True})
+            assert (await _sent(new, 'utterance'))['id'] == 'new'
+        finally:
+            release.set()
+        await old_task
+        assert calls == ['old']
+        assert hub.speech_states['old']['phase'] == 'failed'
+        _assert_active_video(hub, 'new', 'preparing_playback')
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('terminal, phase', [('ended', 'completed'), ('failed', 'failed'), ('cancelled', 'cancelled')])
+@pytest.mark.parametrize('wait_at', ['cleanup', 'notification'])
+def test_terminal_event_does_not_release_next_utterance(monkeypatch, terminal, phase, wait_at):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        tv, _ = await _connect()
+        chat, _ = await _connect({'role': 'chat'})
+        if wait_at == 'cleanup':
+            cleanup, entered, release, calls = _blocking_cleanup()
+        else:
+            calls = []
+            cleanup = calls.append
+            entered, release = _pause_send(monkeypatch, chat, lambda e: e.get('phase') == phase)
+        monkeypatch.setattr(hub.video_runtime, 'cleanup', cleanup)
+        _pending_video(hub, 'old')
+        tv.inbox.put_nowait({'type': 'ready', 'ready': True})
+        await _sent(tv, 'utterance')
+
+        tv.inbox.put_nowait({'type': terminal, 'id': 'old', 'generation': 0})
+        try:
+            if wait_at == 'cleanup':
+                assert await asyncio.to_thread(entered.wait, 5)
+            else:
+                await asyncio.wait_for(entered.wait(), 5)
+            await server.clear()
+            _pending_video(hub, 'new')
+            await hub.dispatch()
+            assert (await _sent(tv, 'utterance'))['id'] == 'new'
+        finally:
+            release.set()
+        await _flush(tv)
+        assert calls == ['old']
+        _assert_active_video(hub, 'new', 'preparing_playback')
+        assert _chat_rows(chat) == {'new': 'preparing_playback'}
+
     asyncio.run(run())
 
 

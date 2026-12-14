@@ -1,7 +1,129 @@
 import asyncio
+import errno
+import os
+
 import httpx
+import pytest
 
 from speech_runtime import SpeechRuntime
+
+
+@pytest.fixture
+def stubbed_speech_start(monkeypatch, tmp_path):
+    real_client = httpx.AsyncClient
+    runtime = SpeechRuntime({
+        'executable': 'speech',
+        'model': 'test-model',
+        'base_url': 'http://127.0.0.1:17864',
+    }, tmp_path / '.runtime')
+    outputs = []
+
+    class Process:
+        returncode = None
+
+        def terminate(self):
+            self.returncode = 0
+
+        async def wait(self):
+            return self.returncode
+
+    async def spawn(*args, stdout, stderr, **kwargs):
+        assert stdout is stderr is runtime.log_file
+        assert stdout.mode == 'ab'
+        stdout.write(b'\x00\xff')
+        outputs.append(stdout)
+        return Process()
+
+    def upstream(request):
+        assert request.url.path == '/v1/models'
+        return httpx.Response(200, json={
+            'data': [{'id': 'test-model', 'speech': {'task': 'synthesis'}}],
+        })
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: real_client(
+        **kwargs, transport=httpx.MockTransport(upstream),
+    ))
+
+    def start_and_stop():
+        async def run():
+            try:
+                await runtime.start('cpu')
+            finally:
+                await runtime.stop()
+        asyncio.run(run())
+
+    return runtime.runtime_dir, start_and_stop, outputs
+
+
+@pytest.mark.parametrize(('size', 'has_backup', 'rotates'), [
+    (None, False, False),
+    (5 * 1024 * 1024 - 1, False, False),
+    (5 * 1024 * 1024, False, True),
+    (5 * 1024 * 1024 + 1, False, True),
+    (5 * 1024 * 1024 + 1, True, True),
+], ids=['missing', 'below-limit', 'at-limit', 'above-limit', 'replace-backup'])
+def test_start_rotates_speech_log(stubbed_speech_start, size, has_backup, rotates):
+    runtime_dir, start_and_stop, outputs = stubbed_speech_start
+    log_path = runtime_dir / 'speech.log'
+    backup_path = runtime_dir / 'speech.log.1'
+    original = b'x' * (size or 0)
+    if size is not None:
+        runtime_dir.mkdir()
+        log_path.write_bytes(original)
+    if has_backup:
+        backup_path.write_bytes(b'old backup')
+
+    start_and_stop()
+
+    assert len(outputs) == 1
+    assert outputs[0].closed
+    assert log_path.read_bytes() == (b'' if rotates else original) + b'\x00\xff'
+    if rotates:
+        assert backup_path.read_bytes() == original
+        assert set(runtime_dir.iterdir()) == {log_path, backup_path}
+    else:
+        assert set(runtime_dir.iterdir()) == {log_path}
+
+
+@pytest.mark.parametrize('operation', ['stat', 'replace'])
+def test_start_appends_when_log_rotation_fails(stubbed_speech_start, monkeypatch, operation):
+    runtime_dir, start_and_stop, outputs = stubbed_speech_start
+    runtime_dir.mkdir()
+    log_path = runtime_dir / 'speech.log'
+    backup_path = runtime_dir / 'speech.log.1'
+    original = b'x' * (5 * 1024 * 1024)
+    log_path.write_bytes(original)
+    backup_path.write_bytes(b'old backup')
+    real_operation = getattr(os, operation)
+    attempts = []
+
+    def fail_for_speech_log(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(log_path):
+            attempts.append(path)
+            raise PermissionError(errno.EACCES, 'Permission denied', path)
+        return real_operation(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, operation, fail_for_speech_log)
+        start_and_stop()
+
+    assert len(attempts) == 1
+    assert len(outputs) == 1
+    assert log_path.read_bytes() == original + b'\x00\xff'
+    assert backup_path.read_bytes() == b'old backup'
+
+
+def test_start_propagates_log_open_failure(stubbed_speech_start):
+    runtime_dir, start_and_stop, outputs = stubbed_speech_start
+    log_path = runtime_dir / 'speech.log'
+    log_path.mkdir(parents=True)
+
+    with pytest.raises(OSError) as error:
+        start_and_stop()
+
+    assert error.value.filename == os.fspath(log_path)
+    assert outputs == []
 
 
 def test_catalog_alias_differs_from_server_model_id(monkeypatch, tmp_path):

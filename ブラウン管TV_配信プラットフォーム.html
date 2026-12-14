@@ -202,6 +202,7 @@ function updateSpeechUI(){
    : (speechFlag?'発話待ち：アイドリング動画の終了時に切り替え':'● アイドリング再生中'));
 }
 function createVideoFrameTracker(){
+ const fallbackMs=500;
  const entries=new WeakMap();
  function updatePlayback(state,video,now){
    if(state.fallback||state.presentedFrames!==null)return state;
@@ -209,7 +210,7 @@ function createVideoFrameTracker(){
      return state.playingSince===null?state:{...state,playingSince:null};
    }
    if(state.playingSince===null)return {...state,playingSince:now,startTime:video.currentTime};
-   if(now-state.playingSince>500&&video.currentTime>state.startTime)return {...state,fallback:true};
+   if(now-state.playingSince>fallbackMs&&video.currentTime>state.startTime)return {...state,fallback:true};
    return state;
  }
  function frameKey(state,video){return state.fallback?video.currentTime:state.presentedFrames;}
@@ -219,7 +220,7 @@ function createVideoFrameTracker(){
  function reset(video,entry){
    if(entry.callbackId!==undefined)video.cancelVideoFrameCallback?.(entry.callbackId);
    const fallback=typeof video.requestVideoFrameCallback!=='function';
-   const source={};
+   const source={url:video.src};
    entry.state=updatePlayback({fallback,presentedFrames:null,playingSince:null,revision:{},source},video,performance.now());
    entry.callbackId=undefined;
    if(fallback)return;
@@ -237,6 +238,9 @@ function createVideoFrameTracker(){
    entry={};
    entries.set(video,entry);
    video.addEventListener('loadstart',()=>reset(video,entry));
+   video.addEventListener('playing',()=>{
+     if(pendingTransition?.to===video&&!video.paused)pendingTransition.playedSource=entry.state.source;
+   });
    video.addEventListener('seeked',()=>{
      entry.state.revision={};
      entry.state.playingSince=null;
@@ -254,7 +258,7 @@ function createVideoFrameTracker(){
    entry.state=state;
    return state;
  }
- return {observe,sample,frameKey,shouldUploadVideoFrame};
+ return {observe,sample,frameKey,shouldUploadVideoFrame,fallbackMs};
 }
 const videoFrames=createVideoFrameTracker();
 // 動画の切り替えを二段階に分ける：次のフレームが実際にデコードされるまで
@@ -270,6 +274,9 @@ function switchVideo(next){
  }
  const frame=videoFrames.observe(next).state;
  const t={from:video,to:next,presentedFrames:frame.presentedFrames,source:frame.source};
+ if(!frame.fallback&&frame.presentedFrames===null){
+   t.firstFrameDeadline=performance.now()+videoFrames.fallbackMs+100;
+ }
  pendingTransition=t;
  // 切り替え前の映像は最後のフレームのまま保持する。
  if(next.readyState>0){try{next.currentTime=0;}catch(e){}}
@@ -282,9 +289,11 @@ function finishPendingTransition(){
  if(!t)return;
  const frame=videoFrames.sample(t.to,performance.now());
  if(!t.to.videoWidth||t.to.readyState<2||t.to.seeking)return;
- // rVFC が使えない環境でも、デコード済みで再生時刻が進んだら切り替える。
+ // 短い動画が描画前に止まっても、この切り替え・ソースの playing があれば確定できる。
+ const sameSource=frame.source.url===t.to.src;
  const decoded=frame.fallback
-   ? !t.to.paused&&t.to.currentTime>0.035
+   ? (!t.to.paused&&t.to.currentTime>0.035)||
+     ((t.to.paused||t.to.ended)&&sameSource&&t.playedSource===frame.source)
    : frame.presentedFrames!==null&&(frame.source!==t.source||frame.presentedFrames!==t.presentedFrames);
  if(!decoded)return;
  saveActiveTransform();
@@ -293,8 +302,13 @@ function finishPendingTransition(){
  pendingTransition=null;
  loadActiveTransform();
  updateSpeechUI();
+ if(t.to.ended&&sameSource&&t.endedSource===frame.source)onClipEnded(t.to);
 }
 function onClipEnded(which){
+ if(pendingTransition?.to===which){
+   pendingTransition.endedSource=videoFrames.observe(which).state.source;
+   return;
+ }
  if(window.AITuberTV?.onClipEnded(which))return;
  if(debugOn||!isVideo||video!==which||pendingTransition)return;
  if(which===idleVideo){

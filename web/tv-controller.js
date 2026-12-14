@@ -225,6 +225,21 @@
    if(clip===speechVideo||clip===video)fail('Video decode failed');
  }
 
+ function transitionTimeLeft(now){
+   const overlapDeadline=overlapAt+cfg.max_idle_overlap*1000;
+   // 発話動画の初回通知を待つ保留中だけ、描画のフォールバックまで待てるようにする。
+   const frameDeadline=pendingTransition?.to===speechVideo?pendingTransition.firstFrameDeadline??0:0;
+   return Math.max(overlapDeadline,frameDeadline)-now;
+ }
+ function guardTransition(id,message){
+   function check(){
+     if(machine.id!==id||video===speechVideo)return;
+     const left=transitionTimeLeft(performance.now());
+     if(left>0)guardTimer=setTimeout(check,left);
+     else fail(message);
+   }
+   guardTimer=setTimeout(check,cfg.max_idle_overlap*1000);
+ }
  function startAudio(){
    if(!buffer||(!ready()&&!video.ended)){fail('Playback readiness lost');return;}
    const id=machine.id;
@@ -233,7 +248,7 @@
    source.onended=()=>{if(machine.id===id){machine.audioEnded(id);setFlag(false);send({type:'audio_ended',id,generation});if(video===speechVideo)clearTimeout(guardTimer);}};
    source.start();send({type:'started',id,generation});
    for(const clip of videos)clip.muted=true;
-   guardTimer=setTimeout(()=>{if(machine.id===id&&video!==speechVideo)fail('Speech video transition timeout');},cfg.max_idle_overlap*1000);
+   guardTransition(id,'Speech video transition timeout');
  }
  function tick(){
    const now=performance.now(),audioNow=context?.currentTime??0;
@@ -251,7 +266,7 @@
    if(avatarFade?.direction==='out'&&AITuberAvatarCore.avatarOpacity(avatarFade,performance.now()/1000)<=0){avatarFade=null;avatarVisible=false;}
    updateReady();
    if(!machine.id)return;
-   if(overlapAt&&video!==speechVideo&&now-overlapAt>cfg.max_idle_overlap*1000){fail('Speech video transition timeout');return;}
+   if(overlapAt&&video!==speechVideo&&transitionTimeLeft(now)<0){fail('Speech video transition timeout');return;}
    if(debugOn||document.hidden||!isVideo||context?.state!=='running'){fail('Playback interrupted');return;}
    if(machine.phase==='prepared'&&video!==speechVideo&&!pendingTransition&&!video.paused){
      const left=remaining(video);
@@ -272,11 +287,11 @@
      if(video===speechVideo&&speechVideo.ended&&!pendingTransition){window.AITuberTV.onClipEnded(speechVideo);return;}
      if(speechVideo.muted)speechVideo.muted=false;
      if(remaining(speechVideo)<=cfg.off_lead)setFlag(false);
-     if((video!==speechVideo&&now-overlapAt>cfg.max_idle_overlap*1000)||(speechVideo.paused&&!speechVideo.ended&&!pendingTransition)){fail('Generated video playback interrupted');}
+     if((video!==speechVideo&&transitionTimeLeft(now)<0)||(speechVideo.paused&&!speechVideo.ended&&!pendingTransition)){fail('Generated video playback interrupted');}
      return;
    }
    if(machine.phase==='playing'){
-     if(video!==speechVideo){if(now-overlapAt>cfg.max_idle_overlap*1000)fail('Speech video transition timeout');}
+     if(video!==speechVideo){if(transitionTimeLeft(now)<0)fail('Speech video transition timeout');}
      else{
        clearTimeout(guardTimer);guardTimer=null;
        const left=Math.max(0,machine.duration-(context.currentTime-startedAt));
@@ -307,7 +322,7 @@
        startMachine();setFlag(true);generatedStarted=true;overlapAt=performance.now();speechVideo.muted=false;
        switchVideo(speechVideo);
        send({type:'started',id:machine.id,generation});
-       guardTimer=setTimeout(()=>{if(machine.id&&video!==speechVideo)fail('Generated video transition timeout');},cfg.max_idle_overlap*1000);
+       guardTransition(machine.id,'Generated video transition timeout');
        return true;
      }
      if(machine.id&&machine.phase==='prepared'){startAudio();}

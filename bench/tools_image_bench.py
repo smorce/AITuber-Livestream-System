@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import resource
 from statistics import median
 import subprocess
 import sys
@@ -124,6 +123,7 @@ def prepare_case(name, folder, quick):
 
 
 def run_case(name, folder, quick):
+    import resource
     from contextlib import redirect_stdout
 
     run = prepare_case(name, folder, quick)
@@ -134,7 +134,9 @@ def run_case(name, folder, quick):
             run()
             times.append((perf_counter() - start) * 1000)
     usage = max(resource.getrusage(who).ru_maxrss for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
-    return median(times), usage / (1024 ** (2 if sys.platform == 'darwin' else 1))
+    # macOS はバイト、Linux は KiB で返す。
+    usage_bytes = usage if sys.platform == 'darwin' else usage * 1024
+    return median(times), usage_bytes / 1_000_000
 
 
 def main():

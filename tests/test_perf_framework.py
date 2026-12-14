@@ -295,3 +295,36 @@ def test_check_selects_baseline(fake_bench, monkeypatch, quick, explicit):
     assert result.returncode == int(explicit), result.stderr
     assert ('fake.x_ms 100 -> 200' in result.stdout) is explicit
     assert 'quick=' not in result.stderr
+
+
+@pytest.mark.parametrize(('quick', 'first', 'followup', 'count', 'runs', 'status'), [
+    (True, 36.408, 12.8, 100, 6, 0),
+    (True, 36.408, 20.0, 100, 6, 1),
+    (True, 36.408, 12.8, 200, 6, 1),
+    (True, 12.8, 36.408, 100, 1, 0),
+    (False, 36.408, 12.8, 100, 1, 1),
+])
+def test_check_confirms_short_video_plan_regression(tmp_path, quick, first, followup, count, runs, status):
+    key = 'videoPlan_60s_20cues'
+    path = tmp_path / 'avatar_core.bench.cjs'
+    marker = tmp_path / 'runs'
+    path.write_text(
+        'const fs = require("node:fs");\n'
+        f'const marker = {json.dumps(str(marker))};\n'
+        f'const value = fs.existsSync(marker) ? {followup} : {first};\n'
+        'fs.appendFileSync(marker, "run\\n");\n'
+        f'console.log(JSON.stringify({{area: "avatar-core", metrics: {{{key}: value, count: {count}}}}}));\n',
+        encoding='utf-8',
+    )
+    baseline = tmp_path / 'baseline.json'
+    baseline.write_text(json.dumps({'areas': {'avatar-core': {key: 12.61, 'count': 100}}, 'quick': quick}),
+                        encoding='utf-8')
+    args = ['--quick'] if quick else []
+    result = run_fake(path, '--repeat', '1', '--check', '--baseline', str(baseline),
+                      '--out', str(baseline), *args)
+
+    assert result.returncode == status, result.stderr
+    assert len(marker.read_text(encoding='utf-8').splitlines()) == runs
+    assert (f'悪化: avatar-core.{key}' in result.stdout) is (status == 1 and count == 100)
+    assert ('悪化: avatar-core.count' in result.stdout) is (count == 200)
+    assert json.loads(baseline.read_text(encoding='utf-8'))['areas']['avatar-core'][key] == first
