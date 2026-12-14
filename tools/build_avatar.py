@@ -41,29 +41,40 @@ def rgb(path):
     return np.asarray(image, dtype=np.float32)
 
 
-def key_green(pixels):
+def key_green(pixels, box=None):
     """緑背景の透過と、縁の緑かぶりの除去。"""
-    r, g, b = pixels[..., 0], pixels[..., 1], pixels[..., 2]
-    green = g - np.maximum(r, b)
-    border = np.concatenate([green[:8].ravel(), green[-8:].ravel(), green[:, :8].ravel(), green[:, -8:].ravel()])
+    def excess(edge):
+        return (edge[..., 1] - np.maximum(edge[..., 0], edge[..., 2])).ravel()
+
+    border = np.concatenate([excess(edge) for edge in
+                             (pixels[:8], pixels[-8:], pixels[:, :8], pixels[:, -8:])])
     full = np.percentile(border, 50)
+    if box is not None:
+        x0, y0, x1, y1 = box
+        pixels = pixels[y0:y1, x0:x1]
+    r, g, b = pixels[..., 0], pixels[..., 1], pixels[..., 2]
+    rb = np.maximum(r, b)
+    green = g - rb
     alpha = np.clip((full * 0.75 - green) / (full * 0.75 - 24), 0, 1)
-    out = pixels.copy()
-    out[..., 1] = np.where(green > 0, np.maximum(r, b), g)
-    return np.dstack([out, alpha * 255])
+    out = np.empty((*pixels.shape[:2], pixels.shape[2] + 1), dtype=np.result_type(pixels, alpha))
+    out[..., :-1] = pixels
+    out[..., 1] = np.where(green > 0, rb, g)
+    out[..., -1] = alpha * 255
+    return out
 
 
 def best_shift(reference, image, box):
     """reference の box 内の絵に最もよく重なる image の平行移動量 (dx, dy)。"""
     x0, y0, x1, y1 = box
     ref = reference[y0:y1, x0:x1].mean(axis=2)
+    gray = image.mean(axis=2)
     best = (np.inf, 0, 0)
     for step, center in ((4, (0, 0)), (1, None)):
         cx, cy = center if center else (best[1], best[2])
         span = MAX_SHIFT if step == 4 else 4
         for dy in range(cy - span, cy + span + 1, step):
             for dx in range(cx - span, cx + span + 1, step):
-                cand = image[y0 + dy:y1 + dy, x0 + dx:x1 + dx].mean(axis=2)
+                cand = gray[y0 + dy:y1 + dy, x0 + dx:x1 + dx]
                 err = float(np.mean((cand - ref) ** 2))
                 if err < best[0]:
                     best = (err, dx, dy)
@@ -81,7 +92,7 @@ def shift(image, dx, dy):
 
 
 def to_stage(rgba):
-    image = Image.fromarray(rgba.astype(np.uint8), 'RGBA')
+    image = Image.fromarray(rgba.astype(np.uint8, copy=False), 'RGBA')
     image = image.resize((round(1536 * PERSON_SCALE), STAGE[1]), Image.LANCZOS)
     stage = Image.new('RGBA', STAGE, (0, 0, 0, 0))
     stage.paste(image, (PERSON_X, 0))
@@ -180,6 +191,7 @@ class Grade:
         # 影：人物の形をずらしてぼかしたものが、壁をどれだけ暗くしているかを当てはめる。
         darkening = 1 - reference / np.maximum(wall, 1)
         outside = blur(alpha, 3) < 0.01
+        darkening = darkening[outside]
         best = None
         for radius in (2, 4, 6, 8, 10, 14):
             for dy in range(0, 41, 4):
@@ -188,8 +200,8 @@ class Grade:
                     denom = float((shape ** 2).sum())
                     if denom == 0:
                         continue
-                    k = darkening[outside].T @ shape / denom
-                    err = float(((darkening[outside] - shape[:, None] * k) ** 2).sum())
+                    k = darkening.T @ shape / denom
+                    err = float(((darkening - shape[:, None] * k) ** 2).sum())
                     if best is None or err < best[0]:
                         best = (err, dx, dy, radius, k)
         print('影の当てはめ誤差:', round(best[0], 2))
@@ -303,7 +315,7 @@ def main(raw, dest):
     sx1, sy1 = PERSON_X + round(x1 * PERSON_SCALE), round(y1 * PERSON_SCALE)
     rect = {'x': sx0, 'y': sy0, 'width': sx1 - sx0, 'height': sy1 - sy0}
     for name, image in (('closed', neutral), ('half', aligned[0]), ('open', aligned[1])):
-        crop = key_green(image)[y0:y1, x0:x1]
+        crop = key_green(image, (x0, y0, x1, y1))
         # 編集で肌の色がわずかに変わるため、外周の平均色をneutralに合わせる。
         ring = np.ones((y1 - y0, x1 - x0), bool)
         ring[FEATHER:-FEATHER, FEATHER:-FEATHER] = False

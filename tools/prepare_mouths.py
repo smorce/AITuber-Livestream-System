@@ -10,6 +10,8 @@
 - 絵の中心が口の位置（tools/mouth_track.py の x, y）に来る。
 """
 import argparse
+from collections import Counter
+from io import BytesIO
 import json
 from pathlib import Path
 
@@ -29,7 +31,8 @@ ROUND_AS_I = ('u', 'o')
 
 
 def feather(width, height):
-    ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+    ys = np.arange(height, dtype=np.float32)[:, None]
+    xs = np.arange(width, dtype=np.float32)[None, :]
     u, v = (xs + 0.5) / width - CENTER[0], (ys + 0.5) / height - CENTER[1]
     inner = np.hypot(u / INNER[0], v / INNER[1])
     outer = np.hypot(u / OUTER[0], v / OUTER[1])
@@ -40,13 +43,13 @@ def feather(width, height):
 
 
 def prepare(image, scale):
-    rgb = np.asarray(image.convert('RGB'), np.float32)
+    rgb = np.asarray(image if image.mode == 'RGB' else image.convert('RGB'), np.float32)
     h, w = rgb.shape[:2]
     alpha = feather(w, h)
     # 縮めるときに透明な部分の色が混ざらないよう、色に透明度を掛けてから縮める。
     size = (round(w * scale), round(h * scale))
     planes = [Image.fromarray(rgb[..., c] * alpha, 'F').resize(size, Image.LANCZOS) for c in range(3)]
-    a = np.asarray(Image.fromarray(alpha.astype(np.float32), 'F').resize(size, Image.LANCZOS))
+    a = np.asarray(Image.fromarray(alpha, 'F').resize(size, Image.LANCZOS))
     a = np.clip(a, 0, 1)
     color = np.stack([np.asarray(p) for p in planes], -1) / np.maximum(a[..., None], 1e-6)
     out = np.dstack([np.clip(color, 0, 255), a * 255])
@@ -55,10 +58,25 @@ def prepare(image, scale):
 
 
 def build(source, out, shapes=SHAPES, scale=480 / 720):
-    out = Path(out)
+    source, out = Path(source), Path(out)
     out.mkdir(parents=True, exist_ok=True)
+    uses = Counter(shapes.values())
+    cache = {}
     for shape, file in shapes.items():
-        prepare(Image.open(Path(source) / file), scale).save(out / f'{shape}.png')
+        path, target = source / file, out / f'{shape}.png'
+        if uses[file] == 1:
+            with Image.open(path) as image:
+                prepare(image, scale).save(target)
+            continue
+        # 入出力が同じ場所なら、途中で上書きされた入力を読み直す。
+        status = path.stat()
+        version = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+        cached = cache.get(path)
+        if cached is None or cached[0] != version:
+            with Image.open(path) as image, BytesIO() as buffer:
+                prepare(image, scale).save(buffer, format='PNG')
+                cached = cache[path] = (version, buffer.getvalue())
+        target.write_bytes(cached[1])
     shown = {shape: 'i' if shape in ROUND_AS_I and 'i' in shapes else shape for shape in shapes}
     return {shape: f'{out.name}/{shown[shape]}.png' for shape in shapes}
 

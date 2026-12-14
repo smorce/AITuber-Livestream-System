@@ -22,6 +22,11 @@ import sys
 import numpy as np
 from PIL import Image
 
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+
 GESTURES = ['deny', 'palm_up', 'emphasis', 'wave', 'hand_chest', 'shrug', 'think', 'fist', 'thanks']
 # 身ぶりの姿勢のコマ：'' が完成形、'_in' が動き始め（入るときと正面へ戻るときに挟む）、'_b' が保持中の小さな変化。
 FRAMES = ['', '_in', '_b']
@@ -51,8 +56,11 @@ DIFF = 38                           # これより色が違えば「変わった
 
 
 def load(path, size):
-    image = Image.open(path).convert('RGB')
-    return np.asarray(image.resize((size, size), Image.LANCZOS), dtype=np.float32)
+    with Image.open(path) as source:
+        image = source if source.mode == 'RGB' else source.convert('RGB')
+        if image.size != (size, size):
+            image = image.resize((size, size), Image.LANCZOS)
+        return np.asarray(image, dtype=np.float32)
 
 
 def box_mean(values, size):
@@ -71,35 +79,49 @@ def blur(values, radius):
 
 def warp(image, scale, dx, dy):
     """中心基準で scale 倍し、(dx, dy) だけ動かした画像。"""
-    size = image.shape[0]
     pil = Image.fromarray(np.clip(image, 0, 255).astype(np.uint8))
+    return np.asarray(_warp(pil, scale, dx, dy), dtype=np.float32)
+
+
+def _warp(pil, scale, dx, dy, output_size=None):
+    size = pil.height
     c = size / 2
     # 出力座標 → 入力座標 の変換（PILのaffineは逆写像）
     coeffs = (1 / scale, 0, c - (c + dx) / scale, 0, 1 / scale, c - (c + dy) / scale)
-    return np.asarray(pil.transform((size, size), Image.AFFINE, coeffs, Image.BICUBIC), dtype=np.float32)
+    return pil.transform(output_size or (size, size), Image.AFFINE, coeffs, Image.BICUBIC)
 
 
 def align(frame, image, region=FACE):
     """region（既定は顔まわり）が frame に最もよく重なる scale・dx・dy で image を変形する。"""
     x0, y0, x1, y1 = region
     ref = frame[y0:y1, x0:x1].mean(axis=2)
+    pil = Image.fromarray(np.clip(image, 0, 255).astype(np.uint8))
+    x_start, x_stop, _ = slice(x0, x1).indices(pil.height)
+    y_start, y_stop, _ = slice(y0, y1).indices(pil.height)
+    box = (x_start, y_start, max(x_start, x_stop), max(y_start, y_stop))
+    extent = (max(1, box[2]), max(1, box[3]))
+
+    def score(scale, dx, dy):
+        # 原点は維持して右端と下端だけを切り詰め、全体と同じ座標で補間する。
+        candidate = _warp(pil, scale, dx, dy, extent)
+        cand = np.asarray(candidate.crop(box), dtype=np.float32).mean(axis=2)
+        return float(np.mean((cand - ref) ** 2))
+
     best = None
     for scale in np.arange(0.96, 1.041, 0.01):
         for dy in range(-8, 9, 2):
             for dx in range(-8, 9, 2):
-                cand = warp(image, scale, dx, dy)[y0:y1, x0:x1].mean(axis=2)
-                err = float(np.mean((cand - ref) ** 2))
+                err = score(scale, dx, dy)
                 if best is None or err < best[0]:
                     best = (err, scale, dx, dy)
     _, scale, dx, dy = best
     for ddy in (-1, 0, 1):
         for ddx in (-1, 0, 1):
-            cand = warp(image, scale, dx + ddx, dy + ddy)[y0:y1, x0:x1].mean(axis=2)
-            err = float(np.mean((cand - ref) ** 2))
+            err = score(scale, dx + ddx, dy + ddy)
             if err < best[0]:
                 best = (err, scale, dx + ddx, dy + ddy)
     _, scale, dx, dy = best
-    return warp(image, scale, dx, dy), (round(float(scale), 3), dx, dy)
+    return np.asarray(_warp(pil, scale, dx, dy), dtype=np.float32), (round(float(scale), 3), dx, dy)
 
 
 def match_colors(frame, image, unchanged):
@@ -127,6 +149,18 @@ def changed(frame, image, region=None, exclude=None, grow=6, min_area=150, large
 
 def drop_specks(mask, min_area, largest=False):
     """面積の小さい塊（描き直しで出た細い線のずれ）を消す。largest なら最大の塊だけを残す。"""
+    if cv2 is not None and mask.dtype == bool and mask.size:
+        # SAUF は走査順で採番するため、同じ面積なら従来どおり先に現れた塊が残る。
+        _, labels, stats, _ = cv2.connectedComponentsWithStatsWithAlgorithm(
+            mask.view(np.uint8), 4, cv2.CV_32S, cv2.CCL_SAUF)
+        areas = stats[:, cv2.CC_STAT_AREA]
+        keep = areas >= min_area
+        keep[0] = False
+        if largest and keep.any():
+            biggest = np.argmax(np.where(keep, areas, -1))
+            return labels == biggest
+        return keep[labels]
+
     from collections import deque
     h, w = mask.shape
     seen = np.zeros_like(mask)
@@ -160,6 +194,12 @@ def layer(image, mask):
 
 def fill_holes(mask):
     """外側とつながっていない穴を埋める（頭を傾けた絵で、新旧の髪が偶然重なった所も部品に含める）。"""
+    if cv2 is not None and mask.dtype == bool and mask.size:
+        # 1px の外枠から流し込むと、四辺の空白をまとめてたどれる。
+        padded = np.pad(mask.view(np.uint8), 1)
+        cv2.floodFill(padded, None, (0, 0), 2, flags=4)
+        return padded[1:-1, 1:-1] != 2
+
     from collections import deque
     h, w = mask.shape
     outside = np.zeros_like(mask)
@@ -231,13 +271,14 @@ def face_parts(raw, dest, name, base, report):
         image, report[path.stem] = prepared(base, path, region)
         mouths[state] = image
         masks.append(changed(base, image, region, grow=4, min_area=20, largest=True))
-    ys, xs = np.nonzero(np.maximum.reduce(masks) > 0.01)
+    union = np.maximum.reduce(masks)
+    ys, xs = np.nonzero(union > 0.01)
     if not len(xs):
         raise SystemExit(f'{name} の口の差分が見つかりません。{prefix}mouth_half / {prefix}mouth_open を確認してください')
     x0, y0, x1, y1 = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
     entry['mouth'] = {'x': int(x0), 'y': int(y0), 'width': int(x1 - x0), 'height': int(y1 - y0)}
     # 口の部品は同じ枠で切り出す。閉じた口はその頭の絵そのもの、縁は両方のマスクの和でぼかす。
-    union = np.maximum.reduce(masks)[y0:y1, x0:x1]
+    union = union[y0:y1, x0:x1]
     entry['mouths'] = {}
     for state, image in (('closed', base), *mouths.items()):
         layer(image[y0:y1, x0:x1], union).save(dest / f'{prefix}mouth_{state}.png', optimize=True)

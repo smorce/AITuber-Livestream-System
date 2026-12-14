@@ -1,0 +1,247 @@
+{
+  "bend_pose": {
+    "arm_mask": {
+      "dtype": "float64",
+      "sha256": "e2b5a15d5b9914b15ee3701efc6d77acaae08e63316e3aa585a1aeec4f993d1b",
+      "shape": [
+        320,
+        320
+      ]
+    },
+    "bent": {
+      "dtype": "float64",
+      "sha256": "26ec672f9b90792e3806ced7c80e64a7997a795f7ea3494f5db2d37b22c6eba9",
+      "shape": [
+        320,
+        320,
+        3
+      ]
+    }
+  },
+  "build_avatar": {
+    "background.png": {
+      "dtype": "uint8",
+      "sha256": "9dd7c80c4ed97a48d36c4f6f972c785d8f1e99ce0c841c7f602dafe824a4fe9e",
+      "shape": [
+        720,
+        1280,
+        3
+      ]
+    },
+    "mouth_closed.png": {
+      "dtype": "uint8",
+      "sha256": "2bf488e2431b86c9881036e1b26d8ba1b3bf64a8b6bfad91e7ee375da00dd79f",
+      "shape": [
+        69,
+        102,
+        4
+      ]
+    },
+    "mouth_half.png": {
+      "dtype": "uint8",
+      "sha256": "881754d394ad266ee6d7dd0c0eebd92a76662f6fa938aaa21be32d3b5ee833f6",
+      "shape": [
+        69,
+        102,
+        4
+      ]
+    },
+    "mouth_open.png": {
+      "dtype": "uint8",
+      "sha256": "61f4ffe5327acabb2da06931e82af073f6d0447d36babf063e965ffa6ed35339",
+      "shape": [
+        69,
+        102,
+        4
+      ]
+    },
+    "neutral.png": {
+      "dtype": "uint8",
+      "sha256": "f0f540ccd3813a71e44d7cdd28986d33b628b95bbad4f1147d06d5fdbbabe065",
+      "shape": [
+        720,
+        1280,
+        4
+      ]
+    }
+  },
+  "build_avatar_frame": {
+    "background.png": {
+      "dtype": "uint8",
+      "sha256": "6406872a440e57fe8f8a82b1efeec825392c26191f891f901b5a46473b43cf2c",
+      "shape": [
+        336,
+        336,
+        3
+      ]
+    },
+    "mouth_closed.png": {
+      "dtype": "uint8",
+      "sha256": "cae9795a2f7c5882df096b79ebcf3760ef2e3e5a8bb2e23fe41dd7731f4b40f9",
+      "shape": [
+        73,
+        91,
+        4
+      ]
+    },
+    "mouth_half.png": {
+      "dtype": "uint8",
+      "sha256": "1ce226690e7015c6228fae324a046d837bb937f6a523dbca80e7774d995f5bec",
+      "shape": [
+        73,
+        91,
+        4
+      ]
+    },
+    "mouth_open.png": {
+      "dtype": "uint8",
+      "sha256": "f8bc99e312047d1c7817a13f8ec3320c8c7ed26064c0c0c1015d511c71683bfa",
+      "shape": [
+        73,
+        91,
+        4
+      ]
+    }
+  },
+  "build_inbetweens": {
+    "0": {
+      "dtype": "uint8",
+      "sha256": "0abfc99dced0614d6acb86f1be0c062adcf6a67fb4e343d03bd1ed9d8a4f09d6",
+      "shape": [
+        480,
+        480,
+        3
+      ]
+    },
+    "1": {
+      "dtype": "uint8",
+      "sha256": "0abfc99dced0614d6acb86f1be0c062adcf6a67fb4e343d03bd1ed9d8a4f09d6",
+      "shape": [
+        480,
+        480,
+        3
+      ]
+    },
+    "2": {
+      "dtype": "uint8",
+      "sha256": "6351df9ddfe88a03ed1aab6d6cab157f1b02032753cadffcce492ebfc8906a58",
+      "shape": [
+        480,
+        480,
+        3
+      ]
+    },
+    "3": {
+      "dtype": "uint8",
+      "sha256": "21fb3f33cad4c99900082637d8d13bb13e16e60e525ff51817c4a97e71ae1a0e",
+      "shape": [
+        480,
+        480,
+        3
+      ]
+    },
+    "4": {
+      "dtype": "uint8",
+      "sha256": "c7c44af7e7dd9d366a63f78181c4d974bdda847d227582e7bf21c651238c4404",
+      "shape": [
+        480,
+        480,
+        3
+      ]
+    },
+    "5": {
+      "dtype": "uint8",
+      "sha256": "a59a92ae4d8e108c6afbd2e27dd7390030ef99f1e24de468c124cd6c6a601eba",
+      "shape": [
+        480,
+        480,
+        3
+      ]
+    },
+    "6": {
+      "dtype": "uint8",
+      "sha256": "a59a92ae4d8e108c6afbd2e27dd7390030ef99f1e24de468c124cd6c6a601eba",
+      "shape": [
+        480,
+        480,
+        3
+      ]
+    }
+  },
+  "prepare_mouths": {
+    "a.png": {
+      "dtype": "uint8",
+      "sha256": "4370d4c3c55d8175d51866adbca4aebc2b43f9da886311be1e266acec6e09ab7",
+      "shape": [
+        42,
+        43,
+        4
+      ]
+    },
+    "closed.png": {
+      "dtype": "uint8",
+      "sha256": "1196539b88063956f1779cfee7719b46f17d58ac715e59506698e7d3a913516a",
+      "shape": [
+        42,
+        43,
+        4
+      ]
+    },
+    "e.png": {
+      "dtype": "uint8",
+      "sha256": "a58669ce7fd54adaff05364e962ea9ba1724b0463791cfa3d64e61d9812f6f33",
+      "shape": [
+        42,
+        43,
+        4
+      ]
+    },
+    "i.png": {
+      "dtype": "uint8",
+      "sha256": "253b8f25df8ac1d4c3bdb1ba5619f5db0893d449abf8f0fc83c76fe2484f2d44",
+      "shape": [
+        42,
+        43,
+        4
+      ]
+    },
+    "o.png": {
+      "dtype": "uint8",
+      "sha256": "95d603c71c1780c623eca180d8b3924d90da92ae630e9cb0a56fce48c756d0db",
+      "shape": [
+        42,
+        43,
+        4
+      ]
+    },
+    "u.png": {
+      "dtype": "uint8",
+      "sha256": "95d603c71c1780c623eca180d8b3924d90da92ae630e9cb0a56fce48c756d0db",
+      "shape": [
+        42,
+        43,
+        4
+      ]
+    }
+  },
+  "seam_fix": {
+    "clean": {
+      "dtype": "float64",
+      "sha256": "495b015d3dc4185dd00da7a86d0b1a62a9bbcd2fb8a2115c7c54f413d7e30dbf",
+      "shape": [
+        240,
+        240,
+        3
+      ]
+    },
+    "stepped": {
+      "dtype": "float64",
+      "sha256": "2de9c1c8d46b673ed896f95ea76fd72d1679ee726758e411303a57c893778d22",
+      "shape": [
+        240,
+        240,
+        3
+      ]
+    }
+  }
+}
