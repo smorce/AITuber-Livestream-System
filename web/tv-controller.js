@@ -225,20 +225,28 @@
    if(clip===speechVideo||clip===video)fail('Video decode failed');
  }
 
+ function overlapDeadline(){return overlapAt+cfg.max_idle_overlap*1000;}
  function transitionTimeLeft(now){
-   const overlapDeadline=overlapAt+cfg.max_idle_overlap*1000;
    // 発話動画の初回通知を待つ保留中だけ、描画のフォールバックまで待てるようにする。
    const frameDeadline=pendingTransition?.to===speechVideo?pendingTransition.firstFrameDeadline??0:0;
-   return Math.max(overlapDeadline,frameDeadline)-now;
+   return Math.max(overlapDeadline(),frameDeadline)-now;
  }
  function guardTransition(id,message){
    function check(){
      if(machine.id!==id||video===speechVideo)return;
      const left=transitionTimeLeft(performance.now());
-     if(left>0)guardTimer=setTimeout(check,left);
-     else fail(message);
+     if(left<=0){fail(message);return;}
+     const t=pendingTransition;
+     if(t?.to===speechVideo&&t.firstFrameDeadline>overlapDeadline()){
+       // 猶予まで延期済みなら、初回通知で元の期限を使ってタイマーを予約し直す。
+       t.recheckDeadline=()=>{
+         clearTimeout(guardTimer);
+         guardTimer=setTimeout(check,Math.max(0,transitionTimeLeft(performance.now())));
+       };
+     }
+     guardTimer=setTimeout(check,left);
    }
-   guardTimer=setTimeout(check,cfg.max_idle_overlap*1000);
+   guardTimer=setTimeout(check,Math.max(0,overlapDeadline()-performance.now()));
  }
  function startAudio(){
    if(!buffer||(!ready()&&!video.ended)){fail('Playback readiness lost');return;}

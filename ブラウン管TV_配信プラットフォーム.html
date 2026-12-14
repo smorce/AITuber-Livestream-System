@@ -227,8 +227,15 @@ function createVideoFrameTracker(){
    // 読み込み前のコールバックが遅れて届いても、新しいソースの状態には反映しない。
    function onFrame(now,metadata){
      if(entry.state.source!==source||entry.state.fallback)return;
+     const first=entry.state.presentedFrames===null;
      entry.state.presentedFrames=metadata.presentedFrames;
      entry.callbackId=video.requestVideoFrameCallback(onFrame);
+     const t=first?pendingTransition:null;
+     if(t?.to===video&&t.source===source){
+       // 初回通知の猶予を解除する。表示は従来どおり描画時に確定する。
+       delete t.firstFrameDeadline;
+       t.recheckDeadline?.();
+     }
    }
    entry.callbackId=video.requestVideoFrameCallback(onFrame);
  }

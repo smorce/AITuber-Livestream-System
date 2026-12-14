@@ -22,16 +22,26 @@ function speechTransitionHarness({rvfc=true,deadlineRoute='both'}={}){
  sandbox.saveActiveTransform=()=>{};
  sandbox.loadActiveTransform=()=>{};
  let frameRequests=0;
+ const frameCallbacks=new Map();
  if(rvfc){
-   speechVideo.requestVideoFrameCallback=()=>++frameRequests;
-   speechVideo.cancelVideoFrameCallback=()=>{};
+   speechVideo.requestVideoFrameCallback=fn=>{
+     frameCallbacks.set(++frameRequests,fn);
+     return frameRequests;
+   };
+   speechVideo.cancelVideoFrameCallback=id=>frameCallbacks.delete(id);
  }
  const evalInTV=code=>vm.runInContext(code,sandbox);
  return {
    ...h,
    get pending(){return evalInTV('pendingTransition');},
    draw(){sandbox.finishPendingTransition();},
-   async start(mode,{stalled=false}={}){
+   presentFirstFrame(){
+     assert.equal(frameCallbacks.size,1);
+     const [[id,callback]]=frameCallbacks;
+     frameCallbacks.delete(id);
+     callback(sandbox.performance.now(),{presentedFrames:1});
+   },
+   async start(mode,{stalled=false,startAtBoundary=false}={}){
      idleVideo.play();
      await h.message({type:'hello',owner:true,generation:1,flag_lead:.3,audio_lead:.15,off_lead:.2,max_idle_overlap:.3});
      await h.message({type:'utterance',id:'u1',generation:1,mode,url:'/test-audio',video_url:'/test-video'});
@@ -41,7 +51,10 @@ function speechTransitionHarness({rvfc=true,deadlineRoute='both'}={}){
        await h.step();
      }
      assert.equal(h.tv.snapshot().phase,'prepared');
-     if(mode==='fixed'){
+     if(mode==='fixed'&&startAtBoundary){
+       // 終端で音声も開始させ、重なり期限と描画保留の起点をそろえる。
+       await h.step();
+     }else if(mode==='fixed'){
        idleVideo.currentTime=idleVideo.duration-.14;
        await h.step(4);
        assert.equal(h.tv.snapshot().phase,'playing');
@@ -197,6 +210,30 @@ for(const [mode,label] of [['fixed','固定動画'],['lipsync','生成動画']])
      assert.deepEqual(h.terminal(),[]);
    });
 
+   test(`${label}の ${route} は初回 rVFC 後に元の重なり期限で失敗する`,async()=>{
+     const h=speechTransitionHarness({deadlineRoute:route});
+     await h.start(mode,{startAtBoundary:true});
+     const transition=h.pending;
+     await h.step(4);
+     h.presentFirstFrame();
+     assert.equal(h.pending,transition);
+     assert.equal(h.sandbox.video,h.idleVideo);
+     await h.step(7);
+     assert.deepEqual(h.terminal(),[]);
+     assert.equal(h.pending,transition);
+     await h.step();
+     if(route==='tick')assert.deepEqual(h.terminal(),[]);
+     const atDeadline=h.terminal();
+     await h.step();
+     const expected=[['failed',mode==='lipsync'&&route==='timer'
+       ?'Generated video transition timeout':'Speech video transition timeout']];
+     assert.deepEqual(h.terminal().map(e=>[e.type,e.message]),expected);
+     if(route==='timer')assert.deepEqual(atDeadline.map(e=>[e.type,e.message]),expected);
+     assert.notEqual(h.pending?.to,h.speechVideo);
+     h.draw();
+     assert.notEqual(h.sandbox.video,h.speechVideo);
+   });
+
    test(`${label}の ${route} は再生時刻が止まったままなら期限内に失敗する`,async()=>{
      const h=speechTransitionHarness({deadlineRoute:route});
      await h.start(mode,{stalled:true});
@@ -217,6 +254,22 @@ for(const [mode,label] of [['fixed','固定動画'],['lipsync','生成動画']])
    });
  }
 }
+
+test('元の重なり期限を過ぎた初回 rVFC を受けると延期済みタイマーも元の期限を使う',async()=>{
+ const h=speechTransitionHarness({deadlineRoute:'timer'});
+ await h.start('lipsync');
+ const transition=h.pending;
+ await h.step(13);
+ assert.deepEqual(h.terminal(),[]);
+ h.presentFirstFrame();
+ assert.equal(h.pending,transition);
+ assert.equal(h.sandbox.video,h.idleVideo);
+ await h.step();
+ assert.deepEqual(h.terminal().map(e=>[e.type,e.message]),[['failed','Generated video transition timeout']]);
+ await h.advance(11);
+ assert.deepEqual(h.terminal().map(e=>e.type),['failed']);
+ assert.notEqual(h.sandbox.video,h.speechVideo);
+});
 
 test('rVFC 非対応の短い生成動画は初回描画前に終了しても確定し、終了通知は1回だけ送る',async()=>{
  const h=speechTransitionHarness({rvfc:false});
