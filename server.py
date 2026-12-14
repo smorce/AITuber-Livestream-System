@@ -356,6 +356,7 @@ class Hub:
         self.reserved = set()
         self.speech_states = {}
         self.monitors = set()
+        self.delivery_lock = asyncio.Lock()
         self.llm_lock = asyncio.Lock()
         self.llm_task = None
         self.synth_task = None
@@ -388,30 +389,47 @@ class Hub:
     def tv_status(self):
         return {'connected': self.owner is not None, 'ready': self.ready}
 
+    def is_current(self, owner, ident, generation):
+        return self.owner is owner and self.current == ident and self.generation == generation
+
+    def release_current(self, ident):
+        self.current = None
+        self.audio.pop(ident, None)
+        self.gestures.pop(ident, None)
+        self.reserved.discard(ident)
+        return self.video.pop(ident, None)
+
     async def set_speech_status(self, ident, phase, generation, **details):
-        if generation != self.generation:
-            return
-        previous = self.speech_states.get(ident, {})
-        now = time.time()
-        state = {**previous, 'type':'speech_status', 'id':ident, 'generation':generation,
-                 'phase':phase, 'created_at':previous.get('created_at', now),
-                 'phase_started_at':previous.get('phase_started_at', now) if previous.get('phase') == phase else now,
-                 **details}
-        self.speech_states[ident] = state
-        for old_id, old in list(self.speech_states.items()):
-            if len(self.speech_states) <= 40:
-                break
-            if old['phase'] in ('completed', 'failed', 'cancelled'):
-                self.speech_states.pop(old_id)
+        # 新しい世代の状態は、チャットが snapshot を受け取ってから通知する。
+        async with self.delivery_lock:
+            if generation != self.generation:
+                return
+            previous = self.speech_states.get(ident, {})
+            now = time.time()
+            state = {**previous, 'type':'speech_status', 'id':ident, 'generation':generation,
+                     'phase':phase, 'created_at':previous.get('created_at', now),
+                     'phase_started_at':previous.get('phase_started_at', now) if previous.get('phase') == phase else now,
+                     **details}
+            self.speech_states[ident] = state
+            for old_id, old in list(self.speech_states.items()):
+                if len(self.speech_states) <= 40:
+                    break
+                if old['phase'] in ('completed', 'failed', 'cancelled'):
+                    self.speech_states.pop(old_id)
         await self.notify(state)
 
     async def dispatch(self):
-        if self.owner and self.ready and self.current is None and self.pending:
+        async with self.delivery_lock:
+            if not (self.owner and self.ready and self.current is None and self.pending):
+                return
             ident = self.pending.popleft()
             gen = self.generation
             owner = self.owner
             self.current = ident
-            await self.set_speech_status(ident, 'preparing_playback', gen)
+        await self.set_speech_status(ident, 'preparing_playback', gen)
+        async with self.delivery_lock:
+            if not self.is_current(owner, ident, gen):
+                return
             event = {'type': 'utterance', 'id': ident, 'generation': gen,
                      'url': '/api/audio/' + ident,
                      'mode': 'lipsync' if ident in self.video else 'fixed',
@@ -422,18 +440,17 @@ class Hub:
             try:
                 await owner.send_json(event)
             except (OSError, RuntimeError, WebSocketDisconnect):
-                if self.owner is owner:
-                    self.owner = None
-                    self.ready = False
-                self.audio.pop(ident, None)
-                self.gestures.pop(ident, None)
-                if self.video.pop(ident, None):
-                    await asyncio.to_thread(self.video_runtime.cleanup, ident)
-                self.reserved.discard(ident)
-                if self.current == ident:
-                    self.current = None
-                await self.set_speech_status(ident, 'failed', gen, message='TV disconnected; active speech cancelled')
-                await self.notify({'type': 'tv_status', **self.tv_status()})
+                if not self.is_current(owner, ident, gen):
+                    return
+                self.owner = None
+                self.ready = False
+                video = self.release_current(ident)
+            else:
+                return
+        if video:
+            await asyncio.to_thread(self.video_runtime.cleanup, ident)
+        await self.set_speech_status(ident, 'failed', gen, message='TV disconnected; active speech cancelled')
+        await self.notify({'type': 'tv_status', **self.tv_status()})
 
     async def worker(self):
         while True:
@@ -706,18 +723,26 @@ async def chat(request: Request):
 
 @app.post('/api/clear')
 async def clear():
-    # 後始末を待つ間に始まった次の発話は消さない（開始時点のタスクだけを取り消す）。
-    llm_task, synth_task = hub.llm_task, hub.synth_task
-    videos = hub.clear_state(cleanup_videos=False)
+    # TV は clear を受け取ると再生を取り消すので、新しい配送に先立って通知する。
+    async with hub.delivery_lock:
+        owner, llm_task, synth_task = hub.owner, hub.llm_task, hub.synth_task
+        videos = hub.clear_state(cleanup_videos=False)
+        generation = hub.generation
+        if llm_task:
+            llm_task.cancel()
+        if synth_task and not synth_task.cancelling():
+            synth_task.cancel()
+        if owner:
+            try:
+                await owner.send_json({'type': 'clear', 'generation': generation})
+            except (OSError, RuntimeError, WebSocketDisconnect):
+                if hub.owner is owner:
+                    hub.owner = None
+                    hub.ready = False
+        await hub.notify({'type':'speech_snapshot', 'generation':generation, 'states':[], 'tv':hub.tv_status()})
     for ident in videos:
         await asyncio.to_thread(hub.video_runtime.cleanup, ident)
-    if llm_task:
-        llm_task.cancel()
-    if synth_task and not synth_task.cancelling():
-        synth_task.cancel()
-    if hub.owner:
-        await hub.owner.send_json({'type': 'clear', 'generation': hub.generation})
-    await hub.notify({'type':'speech_snapshot', 'generation':hub.generation, 'states':[], 'tv':hub.tv_status()})
+    # 削除中に次の clear が完了していれば、その世代を応答する。
     return {'generation': hub.generation}
 
 
@@ -747,18 +772,18 @@ async def websocket(ws: WebSocket):
         return
     await ws.accept()
     monitor = ws.query_params.get('role') == 'chat'
-    owner = not monitor and ws.query_params.get('preview') != '1' and hub.owner is None
-    if monitor:
-        hub.monitors.add(ws)
-    if owner:
-        hub.owner = ws
-        hub.ready = False
     try:
-        await ws.send_json({'type': 'hello', 'owner': owner, 'generation': hub.generation, **CONFIG['playback']})
-        if monitor:
-            await ws.send_json({'type':'speech_snapshot', 'generation':hub.generation,
-                                'states':list(hub.speech_states.values()), 'tv':hub.tv_status()})
-        elif owner:
+        async with hub.delivery_lock:
+            owner = not monitor and ws.query_params.get('preview') != '1' and hub.owner is None
+            if owner:
+                hub.owner = ws
+                hub.ready = False
+            await ws.send_json({'type': 'hello', 'owner': owner, 'generation': hub.generation, **CONFIG['playback']})
+            if monitor:
+                await ws.send_json({'type':'speech_snapshot', 'generation':hub.generation,
+                                    'states':list(hub.speech_states.values()), 'tv':hub.tv_status()})
+                hub.monitors.add(ws)
+        if owner:
             await hub.notify({'type':'tv_status', **hub.tv_status()})
         while True:
             event = await ws.receive_json()
@@ -794,21 +819,17 @@ async def websocket(ws: WebSocket):
             if event.get('type') == 'ready':
                 hub.ready = bool(event.get('ready'))
                 await hub.notify({'type':'tv_status', **hub.tv_status()})
-            if event.get('id') == hub.current and event.get('generation') == hub.generation:
+            ident, generation = hub.current, hub.generation
+            if ident is not None and event.get('id') == ident and event.get('generation') == generation:
                 if event.get('type') in ('started', 'ended', 'failed', 'cancelled'):
-                    log.info('Speech %s: %s', event['type'], hub.current)
+                    log.info('Speech %s: %s', event['type'], ident)
                 phases = {'started':'playing', 'audio_ended':'finishing', 'ended':'completed', 'failed':'failed', 'cancelled':'cancelled'}
                 if event.get('type') in phases:
                     details = {'message':event.get('message') or 'Speech playback failed'} if event['type'] == 'failed' else {}
-                    await hub.set_speech_status(hub.current, phases[event['type']], hub.generation, **details)
-                if event.get('type') in ('ended', 'failed', 'cancelled'):
-                    ident = hub.current
-                    hub.audio.pop(ident, None)
-                    hub.gestures.pop(ident, None)
-                    if hub.video.pop(ident, None):
+                    await hub.set_speech_status(ident, phases[event['type']], generation, **details)
+                if event.get('type') in ('ended', 'failed', 'cancelled') and hub.is_current(ws, ident, generation):
+                    if hub.release_current(ident):
                         await asyncio.to_thread(hub.video_runtime.cleanup, ident)
-                    hub.reserved.discard(ident)
-                    hub.current = None
             await hub.dispatch()
     except (WebSocketDisconnect, RuntimeError):
         pass
@@ -817,16 +838,11 @@ async def websocket(ws: WebSocket):
         if hub.owner is ws:
             hub.owner = None
             hub.ready = False
-            # 待つ間に clear や新しい接続が次の発話を始めても、この接続の発話だけを片付ける。
+            # 所有権と発話を同時に切り離し、次の接続に古い発話を引き継がせない。
             ident, generation = hub.current, hub.generation
             if ident:
-                hub.audio.pop(ident, None)
-                hub.gestures.pop(ident, None)
-                hub.reserved.discard(ident)
-                if hub.video.pop(ident, None):
+                if hub.release_current(ident):
                     await asyncio.to_thread(hub.video_runtime.cleanup, ident)
-                if hub.current == ident:
-                    hub.current = None
                 await hub.set_speech_status(ident, 'failed', generation, message='TV disconnected; active speech cancelled')
             await hub.notify({'type':'tv_status', **hub.tv_status()})
 

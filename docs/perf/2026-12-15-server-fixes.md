@@ -75,3 +75,76 @@ tests/test_server_fixes.py は13件（修正前は 9 失敗 / 4 通過。通過�
 - Windows での CRLF 書き込みは `os.linesep` を差し替えたテストでのみ確認。実機の .runtime/video-diagnostics.jsonl のバイト列は未確認。
 - Windows でのシンボリックリンク（作成に権限が要る）のテストは、作れない環境では skip になる。
 - 実ブラウザ（OBS のブラウザソース含む）での切断・再接続の重なり、Speech.cpp による実合成中の clear は、フェイクの接続・タスクでのみ確認。
+
+## 第3便 A — 発話の clear・切断・終了時の競合
+
+### 環境とコマンド
+
+- WSL2（Linux 6.18.58.1-microsoft-standard-WSL2、x86_64）、Intel Core i7-14700KF、28論理コア、CPython 3.12.3、uv 0.7.13。
+- 同じ専用作業コピーと uv の実行環境で、改善前の `f90f33e` と修正適用後を各3回計測した。numpy、pillow、opencv-python-headless は `--with` で指定した。
+
+```bash
+export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH"
+set -euo pipefail
+unset UV_PROJECT_ENVIRONMENT
+~/.local/bin/uv run --link-mode=copy --with numpy --with pillow --with opencv-python-headless python -m pytest -q tests/test_server_fixes.py tests/test_server.py tests/test_server_perf.py tests/test_video_diag.py
+BENCH_QUICK=1 ~/.local/bin/uv run --link-mode=copy --with numpy --with pillow --with opencv-python-headless python bench/server_bench.py | tail -n 1 | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["area"]=="server" and d["metrics"]'
+```
+
+計測では同じ `BENCH_QUICK=1` コマンドを各3回実行し、`tail -n 1` の出力を保存した。
+
+### 短縮 server_bench の改善前／改善後
+
+| 指標 | 単位 | 前1 | 前2 | 前3 | 後1 | 後2 | 後3 | 中央値の変化 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| import_time_ms | ms | 176.223 | 176.895 | 176.065 | 176.836 | 178.153 | 177.147 | +0.5% |
+| startup_rss_mb | MB | 45.93 | 45.898 | 45.824 | 46.09 | 45.973 | 46.027 | +0.3% |
+| conditional_get_ms | ms | 1.692 | 1.671 | 1.513 | 1.645 | 2.104 | 1.77 | +5.9% |
+| conditional_get_bytes | bytes | 0 | 0 | 0 | 0 | 0 | 0 | 0のまま |
+| presets_get_ms | ms | 2.426 | 2.129 | 2.297 | 2.042 | 2.142 | 2.04 | -11.1% |
+| first_video_diag_ms | ms | 0.838 | 0.836 | 0.886 | 0.919 | 0.982 | 0.836 | +9.7% |
+| video_diag_append_ops_s | ops/s | 163415.6 | 159758.7 | 152418.1 | 159236.9 | 148917.1 | 156961.2 | -1.8% |
+| video_diag_loop_stall_ms | ms | 1.027 | 0.522 | 0.427 | 0.947 | 0.757 | 1.069 | +81.4% |
+| utterances_1000_delta_bytes | bytes | 24053 | 24053 | 24053 | 24053 | 24053 | 24053 | 0.0% |
+| utterances_1000_retained | count | 0 | 0 | 0 | 0 | 0 | 0 | 0のまま |
+| worker_loop_stall_ms | ms | 0.775 | 0.533 | 0.739 | 0.873 | 0.707 | 0.741 | +0.3% |
+
+保持発話は全6回で0件。診断処理中の最大イベントループ遅延の中央値は 0.522 ms から 0.947 ms に増えた。各3回の計測範囲は改善前 0.427–1.027 ms、改善後 0.757–1.069 ms で重なっており、変更との因果関係はこの計測では判定できない。短縮ベンチには各競合の解消を個別に計時する項目がない。
+
+### 施策別の効果と退行結果
+
+| 待機点と操作 | 改善前の観測 | 改善後の観測 |
+|---|---|---|
+| clear の動画削除を止め、同じTVに次の発話を配送して `started` を受信。2回目の clear を挟む場合も検査 | 削除再開後に新発話の後ろへ `clear` が届き、空の snapshot がチャットを消す。2回目が先に進むと世代2の通知が重複する | 世代ごとの `clear`／snapshot が先に届く。削除中に新発話の配送と表示更新が進み、その後も現在ID、再生状態、音声・動画・予約が残る |
+| clear の snapshot 送信を止め、次の clear または配送を開始 | 次の clear が世代を進める。配送を始めた場合は snapshot より前に発話が届く | 次の clear と新発話の状態通知・配送が待機し、世代順で届く |
+| 古い `utterance` の送信中、TVの初回 `hello` の送信中、チャットの初回 snapshot の送信中に clear | `clear` が送信中の発話を追い越す。初回送信が遅れる場合は古い世代が新しい世代の後に届く | 送信済みの順序で受信でき、世代が逆戻りしない |
+| 配送前の `preparing_playback` 通知中に clear または切断 | 捕捉した古い接続に古い発話を送る | 送信直前に所有者・世代・現在IDを再確認し、古い発話の送信を打ち切る |
+| 古いTVの切断後、動画の削除中に次のTVの初回 `hello` を失敗させる | 失敗した接続の finally が同じ世代の古い発話を `failed` に更新する | 所有権と現在IDを同時に切り離す。初回送信に失敗した接続は古い発話に触れず、次のTVは削除中に配送を受けられる |
+| `ended`／`failed`／`cancelled` の動画削除中に clear と次の配送 | 古い終了処理が削除後に新発話の現在IDを空にする | 現在IDと資源の切り離しは削除待ちの前に済み、新発話の現在ID・状態・資源が残る |
+| 同じ3種類の終了通知の送信中に clear と次の配送 | 古い終了処理が再開時点の新発話を取得し、その資源を解放する | 通知前に捕捉した対象を通知後に照合する。新発話の資源と表示が残り、遅れて届いた古い世代の状態はチャットで無視される |
+
+修正前のサーバーでは追加16ケースがすべて失敗し、既存13ケースが通過した。既存ケースでは、clear 自身の削除待ちで開始した LLM・合成タスクの取り消しと、旧TVの削除待ちに clear を挟んで再接続した場合の新発話の解放は再現しなかった。
+
+修正後の指定テストは70件すべて通過し、指定の短縮ベンチマークで最終行JSONの `area == "server"` と `metrics` を検証した。Starlette の TestClient に関する依存の非推奨警告が1件出た。
+
+### 残存課題と未実施理由
+
+- 順序を保証する通知区間では、WebSocket送信が滞ると後続の clear や配送も待つ。テストで送信再開後の順序を確認した。実ネットワークでの待ち時間や、送信先の低速化が他の接続に与える影響は短縮ベンチの計測対象外。
+- Windows実機で配信中の動画が開かれている場合の削除・遅延回収は未検証。今回のテストではWSL2で削除処理を同期バリアに置き換えた。
+- OBSのブラウザソースでの実再生、再接続時の画面・音声・チャット表示、Speech.cpp の実合成を clear した後に次の合成を開始する挙動は未検証。指定の確認はフェイクWebSocket、テスト音声、短縮ベンチを使い、実機のOBSやSpeech.cppを起動していない。
+
+### 第3便の改善前 `f90f33e` の標準出力最終行（3回、実行順）
+
+```json
+{"area": "server", "metrics": {"import_time_ms": {"value": 176.223, "unit": "ms", "better": "lower"}, "startup_rss_mb": {"value": 45.93, "unit": "MB", "better": "lower"}, "conditional_get_ms": {"value": 1.692, "unit": "ms", "better": "lower"}, "conditional_get_bytes": {"value": 0, "unit": "bytes", "better": "lower"}, "presets_get_ms": {"value": 2.426, "unit": "ms", "better": "lower"}, "first_video_diag_ms": {"value": 0.838, "unit": "ms", "better": "lower"}, "video_diag_append_ops_s": {"value": 163415.6, "unit": "ops/s", "better": "higher"}, "video_diag_loop_stall_ms": {"value": 1.027, "unit": "ms", "better": "lower"}, "utterances_1000_delta_bytes": {"value": 24053, "unit": "bytes", "better": "lower"}, "utterances_1000_retained": {"value": 0, "unit": "count", "better": "lower"}, "worker_loop_stall_ms": {"value": 0.775, "unit": "ms", "better": "lower"}}}
+{"area": "server", "metrics": {"import_time_ms": {"value": 176.895, "unit": "ms", "better": "lower"}, "startup_rss_mb": {"value": 45.898, "unit": "MB", "better": "lower"}, "conditional_get_ms": {"value": 1.671, "unit": "ms", "better": "lower"}, "conditional_get_bytes": {"value": 0, "unit": "bytes", "better": "lower"}, "presets_get_ms": {"value": 2.129, "unit": "ms", "better": "lower"}, "first_video_diag_ms": {"value": 0.836, "unit": "ms", "better": "lower"}, "video_diag_append_ops_s": {"value": 159758.7, "unit": "ops/s", "better": "higher"}, "video_diag_loop_stall_ms": {"value": 0.522, "unit": "ms", "better": "lower"}, "utterances_1000_delta_bytes": {"value": 24053, "unit": "bytes", "better": "lower"}, "utterances_1000_retained": {"value": 0, "unit": "count", "better": "lower"}, "worker_loop_stall_ms": {"value": 0.533, "unit": "ms", "better": "lower"}}}
+{"area": "server", "metrics": {"import_time_ms": {"value": 176.065, "unit": "ms", "better": "lower"}, "startup_rss_mb": {"value": 45.824, "unit": "MB", "better": "lower"}, "conditional_get_ms": {"value": 1.513, "unit": "ms", "better": "lower"}, "conditional_get_bytes": {"value": 0, "unit": "bytes", "better": "lower"}, "presets_get_ms": {"value": 2.297, "unit": "ms", "better": "lower"}, "first_video_diag_ms": {"value": 0.886, "unit": "ms", "better": "lower"}, "video_diag_append_ops_s": {"value": 152418.1, "unit": "ops/s", "better": "higher"}, "video_diag_loop_stall_ms": {"value": 0.427, "unit": "ms", "better": "lower"}, "utterances_1000_delta_bytes": {"value": 24053, "unit": "bytes", "better": "lower"}, "utterances_1000_retained": {"value": 0, "unit": "count", "better": "lower"}, "worker_loop_stall_ms": {"value": 0.739, "unit": "ms", "better": "lower"}}}
+```
+
+### 第2便の改善前 `fa859d2` の標準出力最終行
+
+第2便で `tail -n 1 | tee` により保存した行を、当時の作業記録のコマンド出力と照合した。
+
+```json
+{"area": "server", "metrics": {"import_time_ms": {"value": 169.264, "unit": "ms", "better": "lower"}, "startup_rss_mb": {"value": 45.848, "unit": "MB", "better": "lower"}, "conditional_get_ms": {"value": 1.708, "unit": "ms", "better": "lower"}, "conditional_get_bytes": {"value": 0, "unit": "bytes", "better": "lower"}, "presets_get_ms": {"value": 2.094, "unit": "ms", "better": "lower"}, "first_video_diag_ms": {"value": 0.882, "unit": "ms", "better": "lower"}, "video_diag_append_ops_s": {"value": 161691.9, "unit": "ops/s", "better": "higher"}, "video_diag_loop_stall_ms": {"value": 0.701, "unit": "ms", "better": "lower"}, "utterances_1000_delta_bytes": {"value": 24053, "unit": "bytes", "better": "lower"}, "utterances_1000_retained": {"value": 0, "unit": "count", "better": "lower"}, "worker_loop_stall_ms": {"value": 0.805, "unit": "ms", "better": "lower"}}}
+```
