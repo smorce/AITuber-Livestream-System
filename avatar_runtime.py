@@ -1,6 +1,7 @@
 """静止画アバター用の返答区間・身ぶり時刻の処理（realtime_anime_avatar_spec.md 5章・6.1）。"""
 from array import array
 import io
+import math
 import re
 import sys
 import wave
@@ -23,18 +24,20 @@ class GestureTagFilter:
     def __init__(self, gestures):
         self.gestures = set(gestures)
         self.pending = ''
-        self.text = ''
+        self._text = []
         self.gesture = None
         self.used = 0
         self.done = []
         self.candidates = []
 
     def _close(self):
-        if self.text.strip():
-            self.done.append({'text': self.text, 'gesture': self.gesture})
+        text = ''.join(self._text)
+        if text.strip():
+            self.done.append({'text': text, 'gesture': self.gesture})
         elif self.gesture:
             self.used -= 1
-        self.text, self.gesture = '', None
+        self._text.clear()
+        self.gesture = None
 
     def _tag(self, name):
         if name.startswith(ALT_PREFIX):
@@ -51,15 +54,26 @@ class GestureTagFilter:
             self.used += 1
 
     def feed(self, delta):
+        if not self.pending and '[' not in delta:
+            if delta:
+                self._text.append(delta)
+            return delta
         shown = []
-        for ch in delta:
+        start = 0
+        while start < len(delta):
             if not self.pending:
-                if ch == '[':
-                    self.pending = ch
-                else:
-                    self.text += ch
-                    shown.append(ch)
+                bracket = delta.find('[', start)
+                end = len(delta) if bracket == -1 else bracket
+                if end > start:
+                    shown.append(delta[start:end])
+                    self._text.append(shown[-1])
+                if bracket == -1:
+                    break
+                self.pending = '['
+                start = bracket + 1
                 continue
+            ch = delta[start]
+            start += 1
             self.pending += ch
             match = TAG.fullmatch(self.pending)
             if match:
@@ -71,14 +85,14 @@ class GestureTagFilter:
                 rest = ''
                 if literal.endswith('[') and len(literal) > 1:
                     literal, rest = literal[:-1], '['
-                self.text += literal
+                self._text.append(literal)
                 shown.append(literal)
                 self.pending = rest
         return ''.join(shown)
 
     def finish(self):
         literal, self.pending = self.pending, ''
-        self.text += literal
+        self._text.append(literal)
         self._close()
         return literal
 
@@ -102,36 +116,65 @@ def _read(data):
 
 
 def wav_duration(data):
-    _, _, rate, frames, _ = _read(data)
-    return frames / rate
+    with wave.open(io.BytesIO(data), 'rb') as w:
+        return w.getnframes() / w.getframerate()
 
 
 def voiced_onset(data, threshold_db=VOICED_DB, window=0.01):
     """最初に有声音（全チャンネルのRMSがしきい値以上）となる時刻（秒）。無ければNone。"""
-    span = voiced_span(data, threshold_db, window)
-    return span[0] if span else None
+    span = _voiced_bounds(data, threshold_db, window, onset_only=True)
+    return span[0] if span is not None else None
 
 
 def voiced_span(data, threshold_db=VOICED_DB, window=0.01):
     """有声音（全チャンネルのRMSがしきい値以上）の最初と最後の時刻（秒）。無ければNone。"""
+    return _voiced_bounds(data, threshold_db, window, onset_only=False)
+
+
+def _voiced_bounds(data, threshold_db, window, *, onset_only):
     channels, width, rate, frames, raw = _read(data)
     codes = {2: 'h', 4: 'i'}
     if width not in codes:
         raise ValueError(f'Unsupported WAV sample width: {width}')
-    samples = array(codes[width], raw)
-    if sys.byteorder == 'big':
-        samples.byteswap()
+    if len(raw) % width:
+        raise ValueError('bytes length not a multiple of item size')
+    code = codes[width]
     full = float(2 ** (8 * width - 1))
     limit = (10 ** (threshold_db / 20)) ** 2
     step = max(1, round(rate * window))
-    voiced = []
-    for start in range(0, frames, step):
-        chunk = samples[start * channels:min(frames, start + step) * channels]
-        if chunk and sum((s / full) ** 2 for s in chunk) / len(chunk) >= limit:
-            voiced.append(start)
-    if not voiced:
+    stride = channels * width
+    step_bytes = step * stride
+    frame_bytes = frames * stride
+    silent = bytes(min(step_bytes, len(raw), frame_bytes))
+    scale = full * full
+
+    def is_voiced(start):
+        offset = start * stride
+        pcm = raw[offset:min(frame_bytes, offset + step_bytes)]
+        if not pcm or (limit > 0 and pcm == silent[:len(pcm)]):
+            return False
+        # 最上位バイトが 00/FF のサンプルは、正規化した絶対値が 1/128 以下。
+        if limit > 2 ** -14 and not pcm[width - 1::width].translate(None, b'\x00\xff'):
+            return False
+        chunk = array(code, pcm)
+        if sys.byteorder == 'big':
+            chunk.byteswap()
+        energy = math.sumprod(chunk, chunk) / scale / len(chunk)
+        # しきい値付近では丸め差を許さず、元の浮動小数点演算と加算順序で比較する。
+        # 各二乗・加算・除算の誤差を見込み、加算回数に比例する範囲を再計算する。
+        if abs(energy - limit) <= energy * (len(chunk) + 8) * sys.float_info.epsilon:
+            energy = sum((s / full) ** 2 for s in chunk) / len(chunk)
+        return energy >= limit
+
+    windows = range(0, frames, step)
+    first = next((start for start in windows if is_voiced(start)), None)
+    if first is None:
         return None
-    return voiced[0] / rate, min(frames, voiced[-1] + step) / rate
+    # 最初の有声窓より後ろだけを逆順に探せば、中間の窓を検査せずに済む。
+    last = first
+    if not onset_only:
+        last = next((start for start in reversed(windows[first // step + 1:]) if is_voiced(start)), first)
+    return first / rate, min(frames, last + step) / rate
 
 
 SILENT_MARKS = re.compile(r'[\s、。，．,.！？!?…‥・「」『』（）()〜～]')
@@ -157,14 +200,17 @@ def text_anchors(segments, chunks):
         offset += wav_duration(data)
         before += count
     anchors, position = [], 0
+    index = 0
     for segment in segments:
         count = spoken_length(segment['text'])
         if segment['gesture'] and count:
-            for start, length, at, span in places:
-                if start <= position < start + length and span:
+            while index < len(places) and position >= places[index][0] + places[index][1]:
+                index += 1
+            if index < len(places):
+                start, length, at, span = places[index]
+                if span:
                     time = at + span[0] + (span[1] - span[0]) * (position - start) / length
                     anchors.append({'gesture': segment['gesture'], 'anchor': round(time, 4)})
-                    break
         position += count
     # 予定に入らなかった候補だけを最初の身ぶりに付け、再生側が繰り返しを避けるときに選べるようにする。
     scheduled = {a['gesture'] for a in anchors}
@@ -200,10 +246,14 @@ def _clause_breaks(segments):
     for i, segment in enumerate(segments):
         text = segment['text']
         breaks.append((position, i, 0))
+        start = 0
         for match in CLAUSE_END.finditer(text):
-            if match.end() < len(text):
-                breaks.append((position + spoken_length(text[:match.end()]), i, match.end()))
-        position += spoken_length(text)
+            end = match.end()
+            position += spoken_length(text[start:end])
+            if end < len(text):
+                breaks.append((position, i, end))
+            start = end
+        position += spoken_length(text[start:])
     return breaks, position
 
 

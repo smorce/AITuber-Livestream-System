@@ -21,6 +21,7 @@ class SpeechRuntime:
         self.model_id = None
         self.actual_device = None
         self.on_status = None
+        self._client = None
 
     async def report(self, phase, **details):
         if self.on_status:
@@ -82,6 +83,9 @@ class SpeechRuntime:
         if self.log_file:
             self.log_file.close()
             self.log_file = None
+        if self._client is not None:
+            client, self._client = self._client, None
+            await client.aclose()
 
     async def synthesize(self, text):
         async with self.lock:
@@ -91,19 +95,23 @@ class SpeechRuntime:
                         await self.report('loading', device=device)
                         await self.start(device)
                     await self.report('synthesizing', device=self.actual_device or device)
-                    async with httpx.AsyncClient(trust_env=False, timeout=self.config['timeout_seconds']) as client:
-                        r = await client.post(self.config['base_url'] + '/v1/audio/speech', json={
-                            'model': self.model_id,
-                            'voice': 'reference' if self.config.get('reference_audio') else 'none',
-                            'input': text,
-                            'instructions': self.config['instructions'], 'seed': self.config['seed'],
-                            'response_format': 'wav',
-                            **({'duration_scale': self.config['duration_scale']} if 'duration_scale' in self.config else {}),
-                        })
-                        r.raise_for_status()
-                        if r.headers.get('X-Speech-Stop', 'complete') != 'complete':
-                            raise RuntimeError('speech generation was truncated')
-                        return r.content
+                    timeout = self.config['timeout_seconds']
+                    if self._client is None:
+                        self._client = httpx.AsyncClient(trust_env=False)
+                    # 再利用するのは接続だけ。リクエスト間でCookieを引き継がない。
+                    self._client.cookies.clear()
+                    r = await self._client.post(self.config['base_url'] + '/v1/audio/speech', timeout=timeout, json={
+                        'model': self.model_id,
+                        'voice': 'reference' if self.config.get('reference_audio') else 'none',
+                        'input': text,
+                        'instructions': self.config['instructions'], 'seed': self.config['seed'],
+                        'response_format': 'wav',
+                        **({'duration_scale': self.config['duration_scale']} if 'duration_scale' in self.config else {}),
+                    })
+                    r.raise_for_status()
+                    if r.headers.get('X-Speech-Stop', 'complete') != 'complete':
+                        raise RuntimeError('speech generation was truncated')
+                    return r.content
                 except (httpx.HTTPError, RuntimeError):
                     log.exception('Speech failed on %s', device)
                     await self.stop()
