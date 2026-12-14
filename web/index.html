@@ -459,8 +459,17 @@
       saveSettings();
     }
 
+    // health のポーリング（2秒ごと）で同じ表示を書き直さない（同じ文字列でも DOM の書き換えになるため）。
+    function setText(el, text) {
+      if (el.textContent !== text) el.textContent = text;
+    }
+
+    function setClassName(el, name) {
+      if (el.className !== name) el.className = name;
+    }
+
     function applyConfirmedThroughput() {
-      throughputEl.textContent = lastTpsText;
+      setText(throughputEl, lastTpsText);
       throughputEl.classList.remove("live");
     }
 
@@ -480,7 +489,7 @@
       const dComp = completion - healthPrev.completion;
       healthPrev = { t: now, prompt, completion };
       if (dPrompt === 0 && dComp === 0) {
-        throughputEl.textContent = "計測中…";
+        setText(throughputEl, "計測中…");
         return;
       }
       const decode = dComp / dt;
@@ -493,7 +502,7 @@
       } else {
         text = `prefill ${formatTps(prefill)} tok/s`;
       }
-      throughputEl.textContent = text;
+      setText(throughputEl, text);
       throughputEl.classList.add("live");
     }
 
@@ -513,13 +522,13 @@
         const m = j.data && j.data[0];
         const ctx = m && m.max_model_len;
         const busy = h.busy ? "busy" : "idle";
-        statusEl.textContent = ctx ? `${busy} · ${ctx} tok` : busy;
-        statusEl.className = "ok";
+        setText(statusEl, ctx ? `${busy} · ${ctx} tok` : busy);
+        setClassName(statusEl, "ok");
       } catch {
-        if (!liveTps) throughputEl.textContent = "offline";
+        if (!liveTps) setText(throughputEl, "offline");
         throughputEl.classList.remove("live");
-        statusEl.textContent = "offline";
-        statusEl.className = "bad";
+        setText(statusEl, "offline");
+        setClassName(statusEl, "bad");
       }
     }
     pollHealth();
@@ -740,6 +749,6 @@
       }
     });
   </script>
-<script src="/web/chat-bridge.js?v=4"></script>
+<script src="/web/chat-bridge.js?v=5"></script>
 </body>
 </html>
