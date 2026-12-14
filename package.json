@@ -4,7 +4,9 @@
   "description": "ブラウン管TV 配信プラットフォームの再生制御テスト",
   "scripts": {
     "test": "node --test tests/*.test.cjs",
-    "test:browser": "node --test --test-concurrency=1 tests/browser.cjs tests/lipsync-browser.cjs tests/manual-flag-browser.cjs tests/avatar-browser.cjs"
+    "test:browser": "node --test --test-concurrency=1 tests/browser.cjs tests/lipsync-browser.cjs tests/manual-flag-browser.cjs tests/avatar-browser.cjs",
+    "bench": "python3 bench/run.py",
+    "bench:check": "python3 bench/run.py --quick --check"
   },
   "private": true,
   "type": "commonjs",
