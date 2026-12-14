@@ -301,7 +301,7 @@
    },
    cancel,
    avatarFrame,
-   snapshot(){return {phase:machine.phase,id:machine.id,mode:avatarSpeech?'avatar':generated?'lipsync':'fixed',owner,generation,flag:speechFlag,clip:avatarVisible?'avatar':video===speechVideo?'D':names[clips.indexOf(video)],device:context?.state,hitches,avatar:avatarVisible?lastAvatarState:null};}
+   snapshot(){return {phase:machine.phase,id:machine.id,mode:avatarSpeech?'avatar':generated?'lipsync':'fixed',owner,generation,flag:speechFlag,clip:avatarVisible?'avatar':video===speechVideo?'D':names[clips.indexOf(video)],device:context?.state,hitches,avatar:avatarVisible?lastAvatarState:null,stalls:avatarCharacter?.video?.stalls??[]};}
  };
  function connect(){
    autoClaimed=false;

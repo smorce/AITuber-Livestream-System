@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {videoPlan,videoAt,videoLead,videoSpeech,VIDEO_FIT_TAILS,VIDEO_FIT_RATE}=require('../web/avatar-core.js');
+const {videoPlan,videoAt,videoLead,videoSpeech,videoSlots,VIDEO_FIT_TAILS,VIDEO_FIT_RATE}=require('../web/avatar-core.js');
 const graph=require('../avatar/rose/videos/videos.json');
 
 // 実際のアバターの動画グラフで、どの身ぶり・長さでも止まらず・跳ばず・つながり、余韻の時間に戻り始めることを確かめる。
@@ -84,12 +84,12 @@ test('real graph: no lead when every gesture is skipped',()=>{
   const cues=[{gesture:'think',anchor:.72}],speech=videoSpeech(graph,cues,1.5);
   assert.equal(videoLead(graph,cues,1.5),1);
   assert.equal(speech.lead,0);
-  assert.deepEqual(speech.plan,videoPlan(graph,1.5,cues));
+  assert.deepEqual(speech.plan,videoSlots(videoPlan(graph,1.5,cues)));
   assert.ok(speech.plan.every(s=>graph.clips[s.clip].to===graph.home));
   // 身ぶりが残る発話は、遅らせた予定のまま。
   const kept=[{gesture:'troubled',anchor:.26}],lead=videoLead(graph,kept,4.16);
   assert.ok(lead>0);
-  assert.deepEqual(videoSpeech(graph,kept,4.16),{lead,plan:videoPlan(graph,4.16+lead,kept.map(c=>({...c,anchor:c.anchor+lead})))});
+  assert.deepEqual(videoSpeech(graph,kept,4.16),{lead,plan:videoSlots(videoPlan(graph,4.16+lead,kept.map(c=>({...c,anchor:c.anchor+lead}))))});
   // どの発話でも、遅らせるのは身ぶりがあるときだけ。
   for(const d of DURATIONS)for(const g of poses)for(const anchor of [.26,d*.48]){
     const s=videoSpeech(graph,[{gesture:g,anchor}],d);

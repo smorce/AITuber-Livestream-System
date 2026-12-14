@@ -224,7 +224,7 @@ test('基準音声の強弱が同じ口の絵にも反映され、動画のシ�
      const speech=player.speech(character,[],buffer),item={character,speech};
      // 基準音声の約0.7秒と1.6秒は、同じ「う・お」の口で声量が違う。
      const strong=player.frameState(item,17.5/24,0),weak=player.frameState(item,38.5/24,0);
-     const video=character.video,clip=video.graph.clips[video.rest],element=clip.element;
+     const video=character.video,clip=video.graph.clips[video.rest],element=clip.elements[0];
      if(element.readyState<2)await new Promise(resolve=>element.addEventListener('loadeddata',resolve,{once:true}));
      const draw=state=>player.render(character,{...state,clip:video.rest,time:0,hold:true});
      const canvas=draw(strong),context=canvas.getContext('2d');
