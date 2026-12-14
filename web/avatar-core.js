@@ -36,48 +36,68 @@
    e:[-7.7,-7.3,-6.8,-6.1,-5.1,-3.6,-1.3,2.9,10.3,4.2,-2.1,-5.8,-8.1,-9,-8.4,-5.6,1.2,24,11.5,22.8],
    o:[-8.2,-7.9,-7.4,-6.8,-5.9,-4.6,-2.7,.1,4.9,17.3,15.4,9.9,18.6,5.1,-4.8,-9.8,-11.8,-10.5,-4.2,13.3],
  };
+ // envelope の作業用の配列（発話ごと・コマごとに確保しない）。帯ごとの cos・sin は間引いた後の rate ごとに1回だけ求める。
+ const VOWEL_LIST=Object.entries(VOWELS),lpcR=new Float64Array(LPC_ORDER+1),lpcA=new Float64Array(LPC_ORDER+1),lpcNext=new Float64Array(LPC_ORDER+1);
+ const bandEnv=new Float64Array(VOWEL_BANDS.length);
+ let lpcY=new Float64Array(0),bandRate=NaN,bandCos=null,bandSin=null;
+ function bandTables(rate){
+   if(rate===bandRate)return;
+   bandCos=new Float64Array(VOWEL_BANDS.length*(LPC_ORDER+1));bandSin=new Float64Array(bandCos.length);
+   VOWEL_BANDS.forEach((hz,b)=>{
+     const w=2*Math.PI*hz/rate;
+     for(let k=0;k<=LPC_ORDER;k++){bandCos[b*(LPC_ORDER+1)+k]=Math.cos(w*k);bandSin[b*(LPC_ORDER+1)+k]=Math.sin(w*k);}
+   });
+   bandRate=rate;
+ }
+ // 平均を引いた包絡を bandEnv に書く（20帯）。
  function envelope(segment,sampleRate){
    // 約11kHzに間引き、高域を強調して窓を掛け、自己相関からLPC係数を求める（Levinson-Durbin）。
-   const step=Math.max(1,Math.round(sampleRate/11025)),rate=sampleRate/step,n=Math.floor(segment.length/step),y=new Float64Array(n);
+   const step=Math.max(1,Math.round(sampleRate/11025)),rate=sampleRate/step,n=Math.floor(segment.length/step);
+   if(lpcY.length<n)lpcY=new Float64Array(n);
+   const y=lpcY;
    for(let i=0;i<n;i++){let s=0;for(let j=0;j<step;j++)s+=segment[i*step+j];y[i]=s/step;}
    for(let i=n-1;i>0;i--)y[i]-=.63*y[i-1];
    for(let i=0;i<n;i++)y[i]*=.54-.46*Math.cos(2*Math.PI*i/(n-1));
-   const R=new Float64Array(LPC_ORDER+1);
+   const R=lpcR;
    for(let k=0;k<=LPC_ORDER;k++){let s=0;for(let i=k;i<n;i++)s+=y[i]*y[i-k];R[k]=s;}
    R[0]*=1.001;
-   let a=new Float64Array(LPC_ORDER+1),err=R[0];a[0]=1;
+   let a=lpcA,next=lpcNext,err=R[0];a.fill(0);a[0]=1;
    for(let i=1;i<=LPC_ORDER;i++){
      let acc=R[i];for(let j=1;j<i;j++)acc+=a[j]*R[i-j];
-     const k=-acc/err,next=a.slice();
+     const k=-acc/err;next.set(a);
      for(let j=1;j<i;j++)next[j]=a[j]+k*a[i-j];
-     next[i]=k;a=next;err*=1-k*k;
+     next[i]=k;const done=a;a=next;next=done;err*=1-k*k;
    }
-   const env=VOWEL_BANDS.map(hz=>{
-     const w=2*Math.PI*hz/rate;let re=0,im=0;
-     for(let k=0;k<=LPC_ORDER;k++){re+=a[k]*Math.cos(w*k);im-=a[k]*Math.sin(w*k);}
-     return -10*Math.log10(re*re+im*im);
-   });
-   const mean=env.reduce((s,x)=>s+x,0)/env.length;
-   return env.map(x=>x-mean);
+   bandTables(rate);
+   const env=bandEnv;
+   for(let b=0;b<env.length;b++){
+     let re=0,im=0;
+     for(let k=0;k<=LPC_ORDER;k++){re+=a[k]*bandCos[b*(LPC_ORDER+1)+k];im-=a[k]*bandSin[b*(LPC_ORDER+1)+k];}
+     env[b]=-10*Math.log10(re*re+im*im);
+   }
+   let sum=0;for(let b=0;b<env.length;b++)sum+=env[b];
+   const mean=sum/env.length;
+   for(let b=0;b<env.length;b++)env[b]-=mean;
+   return env;
  }
  function vowelOf(segment,sampleRate){
    const env=envelope(segment,sampleRate);
    let best='a',dist=Infinity;
-   for(const [vowel,ref] of Object.entries(VOWELS)){
-     const d=env.reduce((s,x,i)=>s+(x-ref[i])**2,0);
+   for(const [vowel,ref] of VOWEL_LIST){
+     let d=0;for(let i=0;i<env.length;i++)d+=(env[i]-ref[i])**2;
      if(d<dist){dist=d;best=vowel;}
    }
    return best;
  }
  // 1コマだけの母音は隣の母音で埋める（前を優先。先頭は次）。閉じた口と半分の口は1コマでも残す（パクパクの切れ目）。
- const SHUT=new Set(['closed','half']);
+ const shut=s=>s==='closed'||s==='half';
  function smoothShapes(shapes){
    const out=shapes.slice();
    for(let i=0;i<out.length;i++){
-     if(SHUT.has(out[i]))continue;
+     if(shut(out[i]))continue;
      const prev=i>0?out[i-1]:null,next=i+1<out.length?shapes[i+1]:null;
      if(prev===out[i]||next===out[i])continue;
-     const fill=prev&&!SHUT.has(prev)?prev:next&&!SHUT.has(next)?next:null;
+     const fill=prev&&!shut(prev)?prev:next&&!shut(next)?next:null;
      if(fill)out[i]=fill;
    }
    return out;
@@ -88,9 +108,19 @@
  // 前後が閉じた1コマだけの口は、閾値より MOUTH_FAINT dB 以上大きくなければ閉じる（息継ぎで口が一瞬開かないように）。
  // 2コマ以上開いた口が閉じるときは、その前の1コマを半分にして、ゆっくり閉じて見せる。
  const MOUTH_DIP=25,MOUTH_SHUT=12,MOUTH_VALLEY=5,MOUTH_PEAK_SPAN=6,MOUTH_FAINT=10;
+ // Math.max(...a.slice(from,to))（0<=from）と同じ値を、配列を作らずに求める（NaN があれば NaN、+0 は -0 より大きい）。
+ function maxOf(a,from,to){
+   let m=-Infinity;
+   for(let i=from,end=Math.min(to,a.length);i<end;i++){
+     const v=a[i];
+     if(v!==v)return NaN;
+     if(v>m)m=v;else if(v===0&&m===0)m+=v;
+   }
+   return m;
+ }
  function mouthOpenings(db,threshold){
    const found=closeWideValleys(db,db.map((d,i)=>{
-     const peak=Math.max(...db.slice(Math.max(0,i-MOUTH_PEAK_SPAN),i+MOUTH_PEAK_SPAN+1));
+     const peak=maxOf(db,Math.max(0,i-MOUTH_PEAK_SPAN),i+MOUTH_PEAK_SPAN+1);
      const depth=i>0&&i+1<db.length?Math.min(db[i-1],db[i+1])-d:0;
      if(d<threshold||d<peak-MOUTH_DIP||depth>=MOUTH_SHUT)return 'closed';
      return depth>=MOUTH_VALLEY?'half':'open';
@@ -113,8 +143,8 @@
      while(end<state.length&&state[end]!=='closed')end++;
      const need=end-start>=MOUTH_VERY_LONG?MOUTH_LONG_SHUT:MOUTH_SHUT,valleys=[];
      for(let i=start+MOUTH_KEEP;end-start>=MOUTH_LONG&&i<end-MOUTH_KEEP;i++){
-       const left=Math.max(...db.slice(i-MOUTH_GAP_SPAN,i));
-       const right=Math.max(...db.slice(i+1,i+1+MOUTH_GAP_SPAN));
+       const left=maxOf(db,i-MOUTH_GAP_SPAN,i);
+       const right=maxOf(db,i+1,i+1+MOUTH_GAP_SPAN);
        const depth=Math.min(left,right)-db[i];
        if(db[i]<=db[i-1]&&db[i]<=db[i+1]&&depth>=need)valleys.push({i,depth});
      }
@@ -161,7 +191,8 @@
    return openings.map((v,i)=>{
      if(shapes[i]==='closed')return v;
      let sum=2*v,weight=2;
-     for(const j of [i-1,i+1])if(j>=0&&j<openings.length&&shapes[j]!=='closed'){sum+=openings[j];weight++;}
+     if(i>=1&&shapes[i-1]!=='closed'){sum+=openings[i-1];weight++;}
+     if(i+1<openings.length&&shapes[i+1]!=='closed'){sum+=openings[i+1];weight++;}
      return sum/weight;
    });
  }
@@ -193,7 +224,10 @@
  }
  // position が浅い閉じの範囲なら {mouth,previous,mix,opening}、それ以外は null。
  function blipAt(shapes,openings,position){
-   const g=position*SHAPE_RATE-.5,c=[Math.floor(g),Math.floor(g)+1].filter(c=>Math.abs(g-c)<1&&isBlip(shapes,c)).sort((a,b)=>Math.abs(g-a)-Math.abs(g-b))[0];
+   // 候補は g の前後の2コマ。両方なら近い方（同じ距離なら前）。
+   const g=position*SHAPE_RATE-.5,c0=Math.floor(g),c1=c0+1;
+   const ok0=Math.abs(g-c0)<1&&isBlip(shapes,c0),ok1=Math.abs(g-c1)<1&&isBlip(shapes,c1);
+   const c=ok0&&ok1?(Math.abs(g-c0)-Math.abs(g-c1)>0?c1:c0):ok0?c0:ok1?c1:undefined;
    if(c===undefined||!openings?.length)return null;
    const before=shapes[c-1],after=shapes[c+1],f=g+.5,base=openings[c-1]+(openings[c+1]-openings[c-1])*(g-c+1)/2;
    const opening=base*(1-MOUTH_BLIP_DIP*(1+Math.cos(Math.PI*(g-c)))/2);
@@ -394,19 +428,53 @@
  // 追跡の1〜2コマだけの跳ね（遷移動画で口の位置・角度・倍率がまとめて外れる）は、前後対称の5コマの中央値で前後に合わせる。
  // 中央値なので等速・単調な動きと3コマ以上続く動きは変えず、遅れもしない。最初と最後のコマはそのまま（端の2コマ目は3コマの中央値）。
  const POSE_SPAN=2,poseCache=new WeakMap();
+ // 結果は、どのコマも4つの数（NaN なし）なら Float64Array（コマ i の k 番目が [4*i+k]）、それ以外は配列の配列。
  function steadyFrames(frames){
    let out=poseCache.get(frames);
    if(out)return out;
-   const median=a=>a.sort((p,q)=>p-q)[a.length>>1];
-   out=frames.map((frame,i)=>{
-     const span=Math.min(POSE_SPAN,i,frames.length-1-i);
-     return frame.map((_,k)=>median(frames.slice(i-span,i+span+1).map(f=>f[k])));
-   });
+   out=steadyFlat(frames);
+   if(!out){
+     const median=a=>a.sort((p,q)=>p-q)[a.length>>1];
+     out=frames.map((frame,i)=>{
+       const span=Math.min(POSE_SPAN,i,frames.length-1-i);
+       return frame.map((_,k)=>median(frames.slice(i-span,i+span+1).map(f=>f[k])));
+     });
+   }
    poseCache.set(frames,out);
    return out;
  }
+ // 前後 span コマ（最大5点）の中央値を、並べ替えずに求める：安定な並べ替えで真ん中に来る値＝自分より小さい値と、
+ // 前にある同じ値の数がちょうど span の値（-0 と 0 も並べ替えと同じものを選ぶ）。
+ function steadyFlat(frames){
+   const n=frames.length;
+   if(!n)return null;
+   for(let i=0;i<n;i++){
+     const f=frames[i];
+     if(!Array.isArray(f)||f.length!==4)return null;
+     for(let k=0;k<4;k++)if(typeof f[k]!=='number'||f[k]!==f[k])return null;
+   }
+   const out=new Float64Array(4*n);
+   for(let i=0;i<n;i++){
+     const span=Math.min(POSE_SPAN,i,n-1-i),lo=i-span,hi=i+span;
+     for(let k=0;k<4;k++){
+       for(let j=lo;j<=hi;j++){
+         const v=frames[j][k];let rank=0;
+         for(let q=lo;q<=hi;q++){const w=frames[q][k];if(w<v||(w===v&&q<j))rank++;}
+         if(rank===span){out[4*i+k]=v;break;}
+       }
+     }
+   }
+   return out;
+ }
  function mouthPoseAt(track,time){
-   const frames=steadyFrames(track.frames),f=Math.min(frames.length-1,Math.max(0,time*track.fps));
+   const frames=steadyFrames(track.frames);
+   if(frames instanceof Float64Array){
+     const n=frames.length>>2,f=Math.min(n-1,Math.max(0,time*track.fps));
+     const i=Math.floor(f),t=f-i,a=4*i,b=4*Math.min(n-1,i+1);
+     return {x:frames[a]+(frames[b]-frames[a])*t,y:frames[a+1]+(frames[b+1]-frames[a+1])*t,
+       angle:frames[a+2]+(frames[b+2]-frames[a+2])*t,scale:frames[a+3]+(frames[b+3]-frames[a+3])*t};
+   }
+   const f=Math.min(frames.length-1,Math.max(0,time*track.fps));
    const i=Math.floor(f),t=f-i,a=frames[i],b=frames[Math.min(frames.length-1,i+1)];
    const mix=k=>a[k]+(b[k]-a[k])*t;
    return {x:mix(0),y:mix(1),angle:mix(2),scale:mix(3)};
@@ -421,8 +489,40 @@
  // clips[i]={from,to,duration}：キーフレーム from から to へ動く動画。
  // from から to へ、合計時間が最短の動画の並び（番号）。同じなら[]、行けなければnull。
  // 乗り継ぐと途中で関係のない姿勢を通るので、乗り継ぐたびに VIDEO_HOP 秒を足して比べ、直通を選びやすくする。
+ // 結果は clips（配列）ごとに覚える。各動画の from・to・duration を覚えたときと比べ、1つでも変わっていれば（追加・削除も）作り直す。
+ // 呼び出し側が結果を書き換えても覚えた値が変わらないよう、写しを返す。
+ const routeCache=new WeakMap();
+ function routeTable(clips){
+   let table=routeCache.get(clips);
+   if(table&&table.from.length===clips.length){
+     let same=true;
+     for(let i=0;i<clips.length;i++){const c=clips[i];if(c==null||c.from!==table.from[i]||c.to!==table.to[i]||c.duration!==table.duration[i]){same=false;break;}}
+     if(same)return table;
+   }
+   const n=clips.length,out=new Map(),from=new Array(n),to=new Array(n),duration=new Array(n);
+   for(let i=0;i<n;i++){
+     // 穴や null を含む配列は覚えない（元の forEach のふるまいのまま求める）。
+     if(!(i in clips)||clips[i]==null){routeCache.delete(clips);return null;}
+     const c=clips[i];from[i]=c.from;to[i]=c.to;duration[i]=c.duration;
+     if(!out.has(c.from))out.set(c.from,[]);
+     out.get(c.from).push(i);
+   }
+   table={from,to,duration,out,routes:new Map()};
+   routeCache.set(clips,table);
+   return table;
+ }
  function videoRoute(clips,from,to){
    if(from===to)return [];
+   const table=routeTable(clips);
+   if(!table)return searchRoute(clips,from,to);
+   let byTo=table.routes.get(from);
+   if(!byTo)table.routes.set(from,byTo=new Map());
+   if(!byTo.has(to))byTo.set(to,searchRoute(clips,from,to,table));
+   const route=byTo.get(to);
+   return route&&route.slice();
+ }
+ // table があれば、from ごとの動画の番号（番号順）だけをなめる（clips.forEach と同じ順）。
+ function searchRoute(clips,from,to,table){
    const best=new Map([[from,{time:0,route:[]}]]),done=new Set();
    for(;;){
      let at=null;
@@ -430,11 +530,13 @@
      if(at===null)return null;
      if(at===to)return best.get(at).route;
      done.add(at);
-     clips.forEach((c,i)=>{
+     const visit=(c,i)=>{
        if(c.from!==at||c.to===at)return;
        const time=best.get(at).time+c.duration+(best.get(at).route.length?VIDEO_HOP:0);
        if(!best.has(c.to)||time<best.get(c.to).time)best.set(c.to,{time,route:[...best.get(at).route,i]});
-     });
+     };
+     if(table){for(const i of table.out.get(at)??[])visit(clips[i],i);}
+     else clips.forEach(visit);
    }
  }
  const VIDEO_HOP=1.5;
@@ -663,26 +765,44 @@
    const {clips,home,keyframes}=graph;
    if(Object.keys(keyframes).some(k=>!clips.some(c=>c.from===k&&c.to===k)))return null;
    const sorted=[...cues].sort((a,b)=>a.anchor-b.anchor),fills={},fillOf=k=>fills[k]??=fillers(clips,k,duration+4);
-   let states=[{time:0,at:home,cost:0,steps:[]}];
+   // この呼び出しの間、グラフは変わらないので、キーフレームとタグごとの道は1回だけ求める。
+   const tagRoutes=new Map(),toTag=(at,gesture)=>{
+     let byTag=tagRoutes.get(at);
+     if(!byTag)tagRoutes.set(at,byTag=new Map());
+     if(!byTag.has(gesture))byTag.set(gesture,videoRouteToTag(graph,at,gesture));
+     return byTag.get(gesture);
+   };
+   let states=[{time:0,at:home,cost:0,steps:null}];
    for(const [i,cue] of sorted.entries()){
      const next=new Map(),keep=(key,state)=>{if(!next.has(key)||state.cost<next.get(key).cost)next.set(key,state);};
      const late=Math.min(VIDEO_FIT_LATE,lateFor(sorted,i,duration));
+     // 着く時刻の候補（soonest を除く）とその表記は、このタグのどの予定でも同じなので1回だけ作る。
+     const grid=[];
+     for(let k=-Math.round(VIDEO_FIT_EARLY/VIDEO_FIT_STEP);k*VIDEO_FIT_STEP<=late+1e-9;k++){const t=cue.anchor+k*VIDEO_FIT_STEP;grid.push([t,t.toFixed(3)]);}
      for(const s of states){
        // 今の身ぶりのままでよいタグは数えない。行けない・間に合わない身ぶりは省ける（省くと高くつく）。
-       const here=(keyframes[s.at]||[]).includes(cue.gesture),route=here?null:videoRouteToTag(graph,s.at,cue.gesture);
-       keep(s.at+'|'+s.time.toFixed(3),{...s,cost:s.cost+(here||!route?0:VIDEO_FIT_SKIP)});
+       const here=(keyframes[s.at]||[]).includes(cue.gesture),route=here?null:toTag(s.at,cue.gesture);
+       const stay=s.at+'|'+s.time.toFixed(3),cost=s.cost+(here||!route?0:VIDEO_FIT_SKIP);
+       if(!next.has(stay)||cost<next.get(stay).cost)next.set(stay,{...s,cost});
        if(!route)continue;
        const move=route.reduce((t,c)=>t+span(clips[c]),0),to=clips[route[route.length-1]].to,soonest=s.time+move/VIDEO_FIT_TRAVEL[1];
-       const times=[];
-       for(let k=-Math.round(VIDEO_FIT_EARLY/VIDEO_FIT_STEP);k*VIDEO_FIT_STEP<=late+1e-9;k++)times.push(cue.anchor+k*VIDEO_FIT_STEP);
-       if(soonest>cue.anchor-VIDEO_FIT_EARLY&&soonest<cue.anchor+late)times.push(soonest);
-       for(const arrive of times){
+       const times=soonest>cue.anchor-VIDEO_FIT_EARLY&&soonest<cue.anchor+late?[...grid,[soonest,soonest.toFixed(3)]]:grid;
+       for(const [arrive,fixed] of times){
          if(arrive<soonest-1e-9)continue;
-         const timing=.2*Math.max(0,arrive-cue.anchor)**2+.5*Math.max(0,cue.anchor-arrive)**2;
+         const timing=.2*Math.max(0,arrive-cue.anchor)**2+.5*Math.max(0,cue.anchor-arrive)**2,key=to+'|'+fixed;
+         // part.cost は 0 以上なので、s.cost+timing が既にある予定より安くなければ、どの並びも残らない（split を省く）。
+         // 残っている予定の費用は下がるだけなので、一度そうなれば残りのしゃべり待ちも試さなくてよい。
+         const floor=s.cost+timing;
+         let had=next.get(key);
          for(const fill of fillOf(s.at)){
+           if(had&&floor>=had.cost)break;
            const part=split(arrive-s.time,move,fill.span);
-           if(part)keep(to+'|'+arrive.toFixed(3),{time:arrive,at:to,cost:s.cost+part.cost+timing,
-             steps:[...s.steps,{seq:fill.seq,wait:arrive-s.time-part.travel,route,travel:part.travel}]});
+           // steps は前の予定とつないだ連結リスト（{step,prev}）。最後に配列へ並べ直す。
+           if(part){
+             keep(key,{time:arrive,at:to,cost:s.cost+part.cost+timing,
+               steps:{step:{seq:fill.seq,wait:arrive-s.time-part.travel,route,travel:part.travel},prev:s.steps}});
+             had=next.get(key);
+           }
          }
        }
      }
@@ -693,14 +813,19 @@
    let best=null;
    for(const s of states){
      if(s.at===home){if(!best||s.cost<best.cost)best={...s,last:null};continue;}
+     // 足す費用はどれも 0 以上なので、s.cost が今の最良より安くなければ選ばれない。
+     if(best&&s.cost>=best.cost)continue;
      const back=videoRoute(clips,s.at,home);
      if(!back)continue;
      const target=duration+VIDEO_FIT_TAIL,[lo,hi]=VIDEO_FIT_TAILS.map(x=>duration+x),ends=[target];
      for(let x=lo;x<=hi+1e-9;x+=.05)ends.push(x);
+     const o={x:0,rate:0};
      for(const fill of fillOf(s.at)){
-       const options=fill.span?[...ends,...VIDEO_FIT_LAST.map(rate=>s.time+fill.span/rate)].map(x=>({x,rate:fill.span/(x-s.time)}))
-         :[{x:s.time,rate:1}];
-       for(const o of options){
+       // 候補 {x,rate} を配列にせず1つずつ試す（順番は ends、VIDEO_FIT_LAST の順のまま）。
+       const count=fill.span?ends.length+VIDEO_FIT_LAST.length:1;
+       for(let n=0;n<count;n++){
+         if(fill.span){o.x=n<ends.length?ends[n]:s.time+fill.span/VIDEO_FIT_LAST[n-ends.length];o.rate=fill.span/(o.x-s.time);}
+         else{o.x=s.time;o.rate=1;}
          // 戻り始めは必ず余韻の時間（VIDEO_FIT_TAILS）に入れる。入れられない身ぶりは省く（短い発話で間に合わない身ぶりなど）。
          if(o.x<lo-1e-9||o.x>hi+1e-9)continue;
          // 収めるために、最後のしゃべり待ちは VIDEO_FIT_LAST の間で少し遅く・速くしてよい（高くつく）。
@@ -714,7 +839,10 @@
    if(!best)return null;
    // 区間（動画1本ずつ）にして、速さの境目をならす。
    const pieces=[];
-   const steps=best.last?[...best.steps,best.last]:best.steps;
+   const steps=[];
+   for(let node=best.steps;node;node=node.prev)steps.push(node.step);
+   steps.reverse();
+   if(best.last)steps.push(best.last);
    const candidates=[...new Set(cues.flatMap(c=>Array.isArray(c.candidates)?c.candidates:[]))],used=new Set();
    const arrivals=steps.map(step=>clips[step.route[step.route.length-1]].to);
    let at=home;
@@ -867,7 +995,10 @@
  }
  // 予定の時刻 t に出す動画と、その中の時刻・速さ。
  function videoAt(segments,t){
-   const s=segments.find(s=>t<s.end)||segments[segments.length-1],rate=s.rate??1;
+   let s;
+   for(let i=0;i<segments.length;i++)if(t<segments[i].end){s=segments[i];break;}
+   s=s||segments[segments.length-1];
+   const rate=s.rate??1;
    if(s.ease){const {time,rate:now}=easedAt(s,Math.max(0,Math.min(t,s.end)-s.start));return {clip:s.clip,slot:s.slot??0,time:s.offset+time,hold:false,rate:now};}
    return {clip:s.clip,slot:s.slot??0,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
  }
