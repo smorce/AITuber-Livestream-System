@@ -433,3 +433,85 @@ UV_PROJECT_ENVIRONMENT=/tmp/aituber-s5r-A-venv uv run --link-mode=copy --with nu
 - Windows 実機での処理時間と最大 RSS は計測していない。RSS の取得に使った `resource` は Linux / macOS 専用。
 - Windows 向けの Pillow 配布ビルドで、bicubic アフィン変換の出力が Linux と同じになるか（等価性テストのビット一致が成り立つか）は確認していない。
 - 実素材の読み込みと、Windows のパスでの `build_avatar_frame.py` の CLI 実行は確認していない。
+
+## 第5便B FFmpeg への逐次転送
+
+`tools/build_inbetweens.py` の `_encode()` を対象にした。変更前は、全コマを `b''.join` で 1 本の bytes（480×480×3×コマ数）に連結し、`subprocess.run(input=raw, check=True)` で渡していた。変更後は `subprocess.Popen(command, stdin=PIPE)` で起動し、各コマを `np.ascontiguousarray` の memoryview にして 1 コマずつ `proc.stdin.write` する。ffmpeg の引数とオプションは変えていない。`_convert_one` の構造（`frames` はリストのまま）も変えていない。最大 RSS は連結バッファーの理論サイズとほぼ同じ約 9.0 MB 減った。処理時間の差は測定誤差の範囲内だった。
+
+### 環境と計測コマンド
+
+WSL2 の Linux 6.18.58.1（x86_64）、論理 28 CPU、認識メモリ 49,328,152 KiB、uv 0.7.13 を使った。ソフトウェアは CPython 3.12.3、NumPy 2.5.5、Pillow 13.0.0、FFmpeg 6.1.1-3ubuntu5（libx264）。計測中も、同じ機械で他の作業が動いていた（1 分平均負荷 3〜5）。
+
+入力は `bench/tools_image_bench.py` の `build_inbetweens` 通常構成（`quick=False`）と同じ組み立てで、短縮はしていない。`avatar/rose/background.png` と、`wave`・`hand_chest`・`nod` を重ねた姿勢への 0.25/0.5/0.75 の混合、終点 2 枚の計 13 枚の PNG を書き出した（RGB と RGBA の両方を含む）。この入力では trim 後も 13 コマが残る。
+
+- 計測対象は `_convert_one(raw, out / 'transition.mp4', 480, FPS, STILL)` 全体（PNG の読み込み、差の計算、trim、符号化）の 1 回。入力 PNG の書き出しは計測に含めない。
+- 1 回ごとに独立した Python プロセスで実行し、`OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1` を指定した。時間は `perf_counter` で測った。最大 RSS は親プロセスの `resource.getrusage(RUSAGE_SELF).ru_maxrss`（KiB×1024÷10^6 で十進 MB）で、ffmpeg 子プロセスの分は含まない。
+- 負荷の変動を避けるため、変更前（`4b9ebf7` と同じ `_encode`、`/tmp/s5rB/before.py`）と変更後（`/tmp/s5rB/after.py`）を 1 回ずつ交互に 7 組実行した。
+- 計測用の一時スクリプトは `/tmp/s5rB/` に置き、リポジトリには含めていない。`bench/` は変更していない。
+
+```bash
+# 計測用の環境（リポジトリ外）
+uv venv -p /usr/bin/python3 /tmp/s5rB/venv
+uv pip install --link-mode=copy -p /tmp/s5rB/venv/bin/python numpy pillow
+# run.sh <repo> <対象モジュール> <回数>: 独立プロセスで measure.py を実行し「時間(ms) 最大RSS(MB) 総コマ 残したコマ」を出す
+for i in 1 2 3 4 5 6 7; do
+  /tmp/s5rB/run.sh "$PWD" /tmp/s5rB/before.py 1
+  /tmp/s5rB/run.sh "$PWD" /tmp/s5rB/after.py 1
+done
+# 回帰テスト
+UV_PROJECT_ENVIRONMENT=/tmp/aituber-s5r-B-venv uv run --link-mode=copy --with numpy --with pillow --with opencv-python-headless \
+  python -m pytest -q -p no:cacheprovider tests/test_inbetweens_stream.py tests/test_build_inbetweens.py tests/test_tools_image_perf.py
+```
+
+### 改善前
+
+`b''.join` と `subprocess.run(input=raw)` を使う変更前の実装（交互計測、7 回）。
+
+| 対象 | 回数 | 処理時間の中央値 (ms) | 最大 RSS の中央値 (MB) | 最大 RSS の範囲 (MB) | 連結バッファーの理論サイズ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `_convert_one` 全体（13 コマ） | 7 | 126.67 | 58.73 | 58.57〜58.88 | 8,985,600 B（480×480×3×13） |
+
+各回の処理時間は 122.78、128.42、131.47、126.67、125.80、136.52、123.52 ms だった。
+
+### 改善後
+
+1 コマずつ `stdin.write` する実装（交互計測、7 回）。
+
+| 対象 | 回数 | 処理時間の中央値 (ms) | 最大 RSS の中央値 (MB) | 最大 RSS の範囲 (MB) | 連結バッファーの理論サイズ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `_convert_one` 全体（13 コマ） | 7 | 125.75 | 49.70 | 49.57〜49.91 | 0 B（連結しない。同時に持つのは 1 コマ分の memoryview だけ） |
+
+各回の処理時間は 122.56、127.20、124.39、125.75、122.08、128.42、127.46 ms だった。
+
+### 施策ごとの効果
+
+| 施策 | 処理時間の中央値 | 最大 RSS の中央値 | 判断 |
+| --- | ---: | ---: | --- |
+| 全コマの連結をやめて FFmpeg へ 1 コマずつ書く | 126.67 → 125.75 ms（−0.7%、測定誤差の範囲内） | 58.73 → 49.70 MB（−9.03 MB、−15.4%） | 採用 |
+
+- RSS の減少量 9.03 MB は、連結バッファーの理論サイズ 8.99 MB（十進）とほぼ一致する。7 回の範囲は改善前と改善後で重ならず（最大 49.91 MB < 最小 58.57 MB）、ばらつき（約 0.3 MB）より十分大きい。
+- 減る量はコマ数に比例する（1 コマ 691,200 B）。素材の中割は 1 本あたり数十コマになり得るため、実素材では差がさらに大きくなる見込み。ただし実素材では計測していない。
+- 処理時間は PNG の読み込みと libx264 の符号化が大半を占め、連結の複製（約 9 MB）にかかる時間は小さい。交互計測の差 −0.9 ms は各回のばらつき（約 14 ms）より小さく、短縮効果は主張しない。
+- `convert()` は `ProcessPoolExecutor` で既定 4 並列に動くので、ピークメモリの減少も最大で並列数倍になる見込み。ただし並列実行では計測していない。
+
+### 退行チェック
+
+新規の `tests/test_inbetweens_stream.py` を、実装変更の前に `test:` コミットとして追加した。変更前の実装で全件成功し、変更後も全件成功した。テスト内に変更前の `_encode`（`b''.join`＋`subprocess.run`）を `_legacy_encode` として写してある。
+
+- 画素一致: 固定 seed の合成 RGB コマ（64×64 の 8 枚と 24 枚、480×480 の 13 枚。始点・終点に各 3 枚の静止区間があり、1 枚は Fortran 順の非連続配列）を `_encode` と `_legacy_encode` で符号化した。それぞれを ffmpeg で rgb24 に復号し、全コマの画素 SHA-256 の列が一致することを確かめる（コマ数も一致）。加えて、リポジトリ外の `/tmp/s5rB/pixcheck.py` で bench 通常構成の 13 コマを変更前後の `_convert_one` で符号化し、復号した 13 コマの SHA-256 が一致することを確認した。
+- エラー伝播: 存在しない出力ディレクトリを指定すると、変更前と同じ `subprocess.CalledProcessError` が送出される。変更後は、ffmpeg が途中で終わって `BrokenPipeError` が起きても書き込みを止めるだけにし、終了コードが 0 でなければ `CalledProcessError(returncode, command)` を送出する。
+- 子プロセスの回収: `subprocess.Popen` を記録用のサブクラスに差し替え、(1) 途中のコマが配列にできず例外になる場合、(2) stdin への 2 回目の書き込みで例外になる場合のどちらでも、例外が呼び出し元に伝わること、起動したすべての子プロセスの `returncode` が `None` のまま残らないことを確かめる。変更後は `with Popen` と `finally` の `kill()`・`wait()` で回収する。
+- 空入力: `frames` が空なら、変更前と同じく `frames[0]` で `IndexError` になる。
+- 既存テストの期待値は変更していない。verify の pytest（`tests/test_inbetweens_stream.py tests/test_build_inbetweens.py tests/test_tools_image_perf.py`）は 31 件成功した。
+
+### 残存課題と未実施理由
+
+- `_convert_one` は全コマの RGB 配列（`read` と `frames`）をリストで持つので、コマ数に比例するメモリはまだ残る。PNG を読みながら流す形にするには、trim の判定に全コマの差が要るため、2 回読むか構造を変える必要がある。指示（`_convert_one` の構造は変えない）の範囲外のため実施していない。
+- ffmpeg の標準エラー出力は変更前と同じく取り込まず、そのまま端末に出す。`CalledProcessError` に stderr は付かない（変更前と同じ）。
+- 処理時間の短縮は狙っておらず、効果もなかった。
+
+### Windows 実機で未検証の事項
+
+- Windows の FFmpeg（パイプ入力の `-i -`）へ 1 コマずつ書く経路は確認していない。Windows のパイプの既定バッファーは Linux と異なり、ffmpeg が先に終了したときは `BrokenPipeError` ではなく `OSError`（`EINVAL` など）になる場合がある。その場合は変更後の実装でも例外がそのまま伝わり、子プロセスは `finally` で回収されるが、`CalledProcessError` にはならない可能性がある。
+- Windows 実機での処理時間と最大 RSS は計測していない。RSS の取得に使った `resource` は Linux / macOS 専用。
+- `ProcessPoolExecutor`（spawn 方式）での並列実行時のメモリ削減量は確認していない。
