@@ -1,0 +1,16 @@
+# 改行コード: リポジトリ内は LF に正規化する（Windows の CRLF との差分ノイズ防止）
+* text=auto
+
+# Windows スクリプトは作業ツリーで CRLF にする
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# バイナリ
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.mp4 binary
+*.wav binary
+*.pptx binary
+*.npz binary
