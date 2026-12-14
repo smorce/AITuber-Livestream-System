@@ -85,17 +85,45 @@
  // 1コマごとの口の開き（open・half・closed）。
  // 閉じる：無音、近く（前後 MOUTH_PEAK_SPAN コマ）の山より MOUTH_DIP dB 以上静か、前後のコマより MOUTH_SHUT dB 以上低い深い谷。
  // 半分：前後のコマより MOUTH_VALLEY dB 以上低い浅い谷（実際の話し方でも、音の間で口は閉じきらない）。
+ // 前後が閉じた1コマだけの口は、閾値より MOUTH_FAINT dB 以上大きくなければ閉じる（息継ぎで口が一瞬開かないように）。
  // 2コマ以上開いた口が閉じるときは、その前の1コマを半分にして、ゆっくり閉じて見せる。
- const MOUTH_DIP=25,MOUTH_SHUT=12,MOUTH_VALLEY=5,MOUTH_PEAK_SPAN=6;
+ const MOUTH_DIP=25,MOUTH_SHUT=12,MOUTH_VALLEY=5,MOUTH_PEAK_SPAN=6,MOUTH_FAINT=10;
  function mouthOpenings(db,threshold){
-   const state=db.map((d,i)=>{
+   const found=closeWideValleys(db,db.map((d,i)=>{
      const peak=Math.max(...db.slice(Math.max(0,i-MOUTH_PEAK_SPAN),i+MOUTH_PEAK_SPAN+1));
      const depth=i>0&&i+1<db.length?Math.min(db[i-1],db[i+1])-d:0;
      if(d<threshold||d<peak-MOUTH_DIP||depth>=MOUTH_SHUT)return 'closed';
      return depth>=MOUTH_VALLEY?'half':'open';
-   });
+   }));
+   const shut=i=>(found[i]??'closed')==='closed';
+   const state=found.map((s,i)=>s!=='closed'&&shut(i-1)&&shut(i+1)&&db[i]<threshold+MOUTH_FAINT?'closed':s);
    for(let i=2;i<state.length;i++)if(state[i]==='closed'&&state[i-1]==='open'&&state[i-2]==='open')state[i-1]='half';
    return state;
+ }
+ // MOUTH_LONG コマ以上続く開き（open・half）の中では、隣のコマだけでなく前後 MOUTH_GAP_SPAN コマの山と比べる。
+ // 両側の山より MOUTH_SHUT dB（MOUTH_VERY_LONG コマ以上なら声が大きくても MOUTH_LONG_SHUT dB）以上低い谷の底
+ // （隣より大きくないコマ）を閉じ、幅のある谷でも開きっぱなしにしない。
+ // 閉じるコマの前後には開きを MOUTH_KEEP コマ残し、近い谷は深い方を選ぶ（パカパカを増やさない）。
+ // 短い開きと、山のない安定した長音・小声は変えない。
+ const MOUTH_LONG=8,MOUTH_VERY_LONG=12,MOUTH_LONG_SHUT=7.5,MOUTH_GAP_SPAN=3,MOUTH_KEEP=3;
+ function closeWideValleys(db,state){
+   const out=state.slice();
+   for(let start=0;start<state.length;){
+     let end=start;
+     while(end<state.length&&state[end]!=='closed')end++;
+     const need=end-start>=MOUTH_VERY_LONG?MOUTH_LONG_SHUT:MOUTH_SHUT,valleys=[];
+     for(let i=start+MOUTH_KEEP;end-start>=MOUTH_LONG&&i<end-MOUTH_KEEP;i++){
+       const left=Math.max(...db.slice(i-MOUTH_GAP_SPAN,i));
+       const right=Math.max(...db.slice(i+1,i+1+MOUTH_GAP_SPAN));
+       const depth=Math.min(left,right)-db[i];
+       if(db[i]<=db[i-1]&&db[i]<=db[i+1]&&depth>=need)valleys.push({i,depth});
+     }
+     const chosen=[];
+     for(const v of valleys.sort((a,b)=>b.depth-a.depth))if(chosen.every(c=>Math.abs(c-v.i)>MOUTH_KEEP))chosen.push(v.i);
+     for(const i of chosen)out[i]='closed';
+     start=end+1;
+   }
+   return out;
  }
  // 小さい口の直後に半開きを挟むと、閉じる途中で口が大きく見える。
  // 音量から検出した閉じと、短い母音の持続時間はそのまま使う。
@@ -124,7 +152,18 @@
    });
    // 同じ母音を発している間も、声の強弱であごの開きが変わる。安定した長音には周期運動を足さない。
    const openings=db.map(d=>.58+.47*Math.max(0,Math.min(1,(d-threshold)/30)));
-   return {shapes:settleSmallMouths(smoothShapes(shapes)),openings};
+   const settled=settleSmallMouths(smoothShapes(shapes));
+   return {shapes:settled,openings:smoothOpenings(openings,settled)};
+ }
+ // 開き幅を前後1コマと対称に（自分2：隣1）ならし、声の強弱による速い上下の揺れを小さくする。
+ // 閉じたコマは混ぜず値も変えないので、閉じる時刻と、閉じた口に挟まれた短い音節の開きはそのまま。
+ function smoothOpenings(openings,shapes){
+   return openings.map((v,i)=>{
+     if(shapes[i]==='closed')return v;
+     let sum=2*v,weight=2;
+     for(const j of [i-1,i+1])if(j>=0&&j<openings.length&&shapes[j]!=='closed'){sum+=openings[j];weight++;}
+     return sum/weight;
+   });
  }
  function mouthShapes(channels,sampleRate,threshold){
    return mouthTrack(channels,sampleRate,threshold).shapes;
@@ -143,6 +182,37 @@
    const i=Math.floor(position*SHAPE_RATE),previous=i>0?shapes[i-1]||'closed':'closed';
    const mix=ease((position-i/SHAPE_RATE)/MOUTH_FADE);
    return previous===mouth||mix>=1?{mouth,previous:mouth,mix:1}:{mouth,previous,mix};
+ }
+ // 開いた口に挟まれた1コマだけの閉じ（音節の切れ目）。描くと1コマだけ閉じてすぐ開き、ガタついて見える。
+ // 描くときは閉じた絵にせず、前のコマの真ん中から次のコマの真ん中まで、開き幅を最大 MOUTH_BLIP_DIP の割合だけ
+ // なめらかに小さくする（一番閉じるのは閉じのコマの真ん中で、時刻はずらさない）。形は閉じのコマの前半が前の口、後半が次の口。
+ // 2コマ以上の閉じ・語頭・語尾の閉じは今までどおり閉じる。
+ const MOUTH_BLIP_DIP=.6;
+ function isBlip(shapes,i){
+   return shapes[i]==='closed'&&i>0&&i+1<shapes.length&&shapes[i-1]!=='closed'&&shapes[i+1]!=='closed';
+ }
+ // position が浅い閉じの範囲なら {mouth,previous,mix,opening}、それ以外は null。
+ function blipAt(shapes,openings,position){
+   const g=position*SHAPE_RATE-.5,c=[Math.floor(g),Math.floor(g)+1].filter(c=>Math.abs(g-c)<1&&isBlip(shapes,c)).sort((a,b)=>Math.abs(g-a)-Math.abs(g-b))[0];
+   if(c===undefined||!openings?.length)return null;
+   const before=shapes[c-1],after=shapes[c+1],f=g+.5,base=openings[c-1]+(openings[c+1]-openings[c-1])*(g-c+1)/2;
+   const opening=base*(1-MOUTH_BLIP_DIP*(1+Math.cos(Math.PI*(g-c)))/2);
+   if(f<c)return {...mouthMixAt(shapes,position),opening};
+   if(f<c+.5)return {mouth:before,previous:before,mix:1,opening};
+   const mix=f<c+1?ease((position-(c+.5)/SHAPE_RATE)/MOUTH_FADE):1;
+   return before===after||mix>=1?{mouth:after,previous:after,mix:1,opening}:{mouth:after,previous:before,mix,opening};
+ }
+ // 口（形・開き・あご）だけを mouthLead 秒先の音声に合わせる。体・終わりの判定は position のまま。
+ function mouthState(speech,position){
+   const at=position+(speech?.mouthLead??0),on=!!speech&&Number.isFinite(at)&&at<speech.duration;
+   const blip=on?blipAt(speech.shapes,speech.openings,at):null;
+   const mouth=blip??(on?mouthMixAt(speech.shapes,at):{mouth:'closed',previous:'closed',mix:1});
+   const opening=blip?blip.opening:on?openingAt(speech.openings,at):1;
+   return {opening,mouth:mouth.mouth,previousMouth:mouth.previous,mouthMix:mouth.mix,jaw:on&&speech.jaw?jawAt(speech.jaw,at):0};
+ }
+ // 音声を予約するまでの遅らせ（描画の準備は別）。口を先に進める分も待ち、語頭の口を欠かさない。
+ function audioDelay(speech){
+   return Math.max(speech.lead,speech.mouthLead??0);
  }
  function shapeAt(shapes,position){
    if(!(position>=0))return 'closed';
@@ -321,8 +391,22 @@
    return fade.direction==='in'?t:1-t;
  }
  // 動画に重ねる口の位置（tools/mouth_track.py の frames[i]=[x,y,角度,倍率]）。コマの間はつなぐ。
+ // 追跡の1〜2コマだけの跳ね（遷移動画で口の位置・角度・倍率がまとめて外れる）は、前後対称の5コマの中央値で前後に合わせる。
+ // 中央値なので等速・単調な動きと3コマ以上続く動きは変えず、遅れもしない。最初と最後のコマはそのまま（端の2コマ目は3コマの中央値）。
+ const POSE_SPAN=2,poseCache=new WeakMap();
+ function steadyFrames(frames){
+   let out=poseCache.get(frames);
+   if(out)return out;
+   const median=a=>a.sort((p,q)=>p-q)[a.length>>1];
+   out=frames.map((frame,i)=>{
+     const span=Math.min(POSE_SPAN,i,frames.length-1-i);
+     return frame.map((_,k)=>median(frames.slice(i-span,i+span+1).map(f=>f[k])));
+   });
+   poseCache.set(frames,out);
+   return out;
+ }
  function mouthPoseAt(track,time){
-   const frames=track.frames,f=Math.min(frames.length-1,Math.max(0,time*track.fps));
+   const frames=steadyFrames(track.frames),f=Math.min(frames.length-1,Math.max(0,time*track.fps));
    const i=Math.floor(f),t=f-i,a=frames[i],b=frames[Math.min(frames.length-1,i+1)];
    const mix=k=>a[k]+(b[k]-a[k])*t;
    return {x:mix(0),y:mix(1),angle:mix(2),scale:mix(3)};
@@ -705,6 +789,82 @@
    const since=stall?.since;
    return {since:null,ended:since!=null&&now-since>VIDEO_STALL?now-since:0};
  }
+ // 映像の乱れの記録（原因を調べるため。再生は変えない）。同じ種類・同じ動画の出来事が VIDEO_EVENT_MERGE 秒以内に
+ // 続いたら1件にまとめて（最大の秒数・回数・最初と最後の時刻）、直近 VIDEO_EVENT_LOG 件だけ残す。now は秒。
+ const VIDEO_EVENT_LOG=20,VIDEO_EVENT_MERGE=1,VIDEO_LAG=.2;
+ function videoEventLog(log,event,now){
+   const last=log.at(-1);
+   if(last&&last.type===event.type&&last.clip===event.clip&&now-last.last<=VIDEO_EVENT_MERGE)
+     return [...log.slice(0,-1),{...last,...event,seconds:Math.max(last.seconds,event.seconds),count:last.count+1,last:now}];
+   return [...log,{...event,count:1,first:now,last:now}].slice(-VIDEO_EVENT_LOG);
+ }
+ // 切り替えの直前に流していた動画が、同じ発話（plan が同じ）の予定位置 previous.time より何秒遅れていたか。
+ // 止めている間・発話の間・最初の切り替えと、VIDEO_LAG 秒以下の遅れは 0。
+ function switchLag(previous,current,plan){
+   const lag=previous&&!previous.hold&&previous.plan===plan?previous.time-current:0;
+   return lag>VIDEO_LAG?lag:0;
+ }
+ // 同じ発話 speech の中で、描画の間が VIDEO_LAG 秒を超えて空いたら gap にその秒数を入れる（発話の間は 0）。
+ function renderGap(previous,{now,speech}){
+   const gap=previous?.speech===speech?now-previous.at:0;
+   return {at:now,speech,gap:gap>VIDEO_LAG?gap:0};
+ }
+ // 表示コマの遅れ（requestVideoFrameCallback の mediaTime が currentTime より遅れる）の判定。currentTime が進んでも
+ // 絵が進まない止まりは、既存の stalls・seek では見つからない。watch={mediaTime,at,seen,reported}：最後に知らされたコマの時刻と
+ // その時刻（秒）、この再生器で知らせが来たことがあるか（非対応・描かれない再生器では知らせない）、知らせ済みの遅れ。
+ // 遅れが FRAME_LAG 秒に達したときと、そこから FRAME_LAG_STEP 秒悪化するごとに lag を返す。stalled は知らせが止まっているとき。
+ const FRAME_LAG=.2,FRAME_LAG_STEP=.5;
+ // 体の絵と口の位置に使う動画の時刻。見張り中の再生器（watch.element）に、見張りを始めてから表示コマの知らせ（fresh）が
+ // 来ていて、FRAME_LAG 秒以内に新しい知らせがあればそのコマの時刻（mediaTime）。それ以外（非対応・止めている間・
+ // シークや切り替えの直後）は currentTime。
+ // 知らせが FRAME_LAG 秒より長く止まったのに再生時刻だけ進むときは、絵が止まったまま口だけ動かないよう、
+ // readFrame（videoFrameTime）で実際に描かれるコマの時刻を読む（このときだけ読む。読めなければ currentTime）。
+ function shownTime(watch,element,now,readFrame){
+   if(!watch||watch.element!==element||!watch.fresh)return element.currentTime;
+   if(now-watch.at<=FRAME_LAG)return watch.mediaTime;
+   const frame=element.currentTime>watch.mediaTime?readFrame?.(element):null;
+   return Number.isFinite(frame)?frame:element.currentTime;
+ }
+ // 再生器に今ある絵のコマの時刻（秒）。VideoFrame がない・読めないときは null。作った VideoFrame は必ず閉じる。
+ function videoFrameTime(element,Frame=globalThis.VideoFrame){
+   if(typeof Frame!=='function')return null;
+   let frame=null;
+   try{frame=new Frame(element);const t=frame.timestamp/1e6;return Number.isFinite(t)?t:null;}
+   catch{return null;}
+   finally{try{frame?.close();}catch{}}
+ }
+ // 口の絵の描き順 [[形,不透明度]]。前の口と同じ絵（same）なら重ねず1回だけ描く（同じ絵の半透明の二重描画で濃さが揺れないように）。
+ function mouthDraws(previous,mouth,mix,same){
+   return mix<1&&!same?[[previous,1],[mouth,mix]]:[[mouth,1]];
+ }
+ function frameLag(watch,{now,current}){
+   const behind=current-watch.mediaTime;
+   if(!watch.seen||behind<FRAME_LAG)return {lag:0,stalled:false,reported:0};
+   const report=behind>=(watch.reported?watch.reported+FRAME_LAG_STEP:FRAME_LAG);
+   return {lag:report?behind:0,stalled:now-watch.at>FRAME_LAG,reported:report?behind:watch.reported};
+ }
+ // 音声が終わった後の、待機（home）へ戻る最後の区間（止めない区間）なら {done}、それ以外は null。
+ // done は予定の終わりに達したか。この区間では再生器が遅れても前へ大きく飛ばず、終わりで最大 HOME_GRACE 秒だけ追いつくのを待つ。
+ const HOME_GRACE=.5;
+ function homeReturn(graph,plan,at,audioEnded){
+   const last=plan[plan.length-1];
+   if(!audioEnded||!last||last.hold||graph.clips[last.clip].to!==graph.home||at<last.start)return null;
+   return {done:at>=last.end};
+ }
+ // 流している再生器を予定の位置へ飛ばすか。ずれ drift（予定−実際）が limit 秒を超えたら飛ぶが、戻りの区間（homing）で
+ // 遅れているときは飛ばない（飛ぶ間は絵が止まるため。速さの補正で追いつく）。使う範囲より前にいる（skips）なら必ず飛ぶ。
+ function videoSeek(drift,{homing,skips},limit){
+   return !!skips||(Math.abs(drift)>limit&&!(homing&&drift>0));
+ }
+ // サーバーへ送る映像の記録の1行（server.py の video_diag）。at は発生時刻（UNIXミリ秒）。文章や音声は入れない。
+ function videoDiag(kind,run,fields,now){
+   const {type,...rest}=fields;
+   return {type:'video_diag',at:now,kind,run,...rest};
+ }
+ // 発話の予定で使う動画のファイル名（重複なし、出る順）。
+ function planClips(graph,plan){
+   return [...new Set((plan??[]).map(s=>graph?.clips?.[s.clip]?.file).filter(Boolean))];
+ }
  // 予定の時刻 t に出す動画と、その中の時刻・速さ。
  function videoAt(segments,t){
    const s=segments.find(s=>t<s.end)||segments[segments.length-1],rate=s.rate??1;
@@ -722,8 +882,20 @@
  // ---- 動画の上の顔と胸の動き ----
  // あごの開き（0〜1）：口の形ごとの開き × 声の開き幅。コマの間は二項フィルター（前後3コマ）で中心をそろえてならし、音声とずらさない。
  const JAW={a:1,o:.8,e:.6,u:.45,i:.4,half:.35,closed:0};
- function jawTrack(shapes,openings){
-   let jaw=shapes.map((shape,i)=>(JAW[shape]??0)*Math.min(1,openings?.[i]??1));
+ // 同じ絵で出す口の形は、あごの開きも代表の形（MOUTH_ORDER で先の形）にそろえる。alias={形:代表の形}（mouthAliases）。
+ const MOUTH_ORDER=['a','i','e','u','o','half'];
+ function mouthAliases(mouths){
+   const alias={};
+   for(const shape of MOUTH_ORDER){
+     const first=MOUTH_ORDER.find(s=>mouths?.[s]&&mouths[s]===mouths[shape]);
+     if(first&&first!==shape)alias[shape]=first;
+   }
+   return alias;
+ }
+ function jawTrack(shapes,openings,alias={}){
+   const raw=shapes.map((shape,i)=>(JAW[alias[shape]??shape]??0)*Math.min(1,openings?.[i]??1));
+   // 1コマだけの閉じ（isBlip）は口と同じく浅く閉じる（前後の平均を MOUTH_BLIP_DIP だけ下げる）。
+   let jaw=raw.map((v,i)=>isBlip(shapes,i)?(raw[i-1]+raw[i+1])/2*(1-MOUTH_BLIP_DIP):v);
    for(let pass=0;pass<3;pass++)jaw=jaw.map((v,i)=>(jaw[Math.max(0,i-1)]+2*v+jaw[Math.min(jaw.length-1,i+1)])/4);
    return jaw;
  }
@@ -754,7 +926,7 @@
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={VIDEO_STALL,videoStall,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

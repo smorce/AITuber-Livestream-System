@@ -21,6 +21,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from avatar_runtime import ALT_PREFIX, FILL_DEFAULTS, MAX_GESTURES, GestureTagFilter, fill_gestures, text_anchors, wav_duration
 from speech_runtime import SpeechRuntime
 from video_runtime import VideoRuntime
+import video_diag
+from tools import gamebar_report
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = tomllib.loads((ROOT / 'config.toml').read_text(encoding='utf-8'))
@@ -46,6 +48,35 @@ def split_text(text):
 
 def avatar_config():
     return CONFIG.get('avatar', {})
+
+
+VIDEO_DIAG_PATH = ROOT / '.runtime/video-diagnostics.jsonl'
+_video_clips = None
+
+
+def video_clip_names():
+    """映像の乱れの記録で受け付ける動画名（キーフレーム動画の一覧の素材のファイル名）。読めなければ空。"""
+    global _video_clips
+    if _video_clips is None:
+        try:
+            path = ROOT / avatar_config()['manifest']
+            manifest = json.loads(path.read_text(encoding='utf-8'))
+            graph = json.loads((path.parent / manifest['videos']).read_text(encoding='utf-8'))
+            _video_clips = {clip['file'] for clip in graph['clips'] if '/' not in clip['file'] and '\\' not in clip['file']}
+        except (KeyError, TypeError, OSError, ValueError):
+            _video_clips = set()
+    return _video_clips
+
+
+def record_video_diag(event):
+    # 記録は調べるためだけのもの。どんな失敗も再生へ波及させない。
+    try:
+        data = video_diag.row(event, video_clip_names())
+        if data is not None:
+            VIDEO_DIAG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            video_diag.append(VIDEO_DIAG_PATH, data)
+    except Exception as error:  # noqa: BLE001
+        log.warning('Video diagnostics skipped: %s', error)
 
 
 def avatar_gestures():
@@ -355,7 +386,11 @@ async def lifespan(app):
             if path.is_dir() and re.fullmatch('[a-f0-9]{32}', path.name):
                 hub.video_runtime.cleanup(path.name)
     worker = asyncio.create_task(hub.worker())
+    captures = asyncio.create_task(gamebar_report.watch())
     yield
+    captures.cancel()
+    with suppress(asyncio.CancelledError):
+        await captures
     worker.cancel()
     with suppress(asyncio.CancelledError):
         await worker
@@ -610,6 +645,9 @@ async def websocket(ws: WebSocket):
                     await ws.send_json({'type': 'role', 'owner': True})
                 continue
             if hub.owner is not ws:
+                continue
+            if event.get('type') == 'video_diag':
+                record_video_diag(event)
                 continue
             if event.get('type') == 'fallback' and event.get('id') == hub.current and event.get('generation') == hub.generation:
                 await hub.set_speech_status(hub.current, 'preparing_playback', hub.generation, warning='Fixed video fallback: ' + event.get('message', 'Video preparation failed'))

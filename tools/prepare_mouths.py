@@ -24,6 +24,8 @@ OUTER = (0.33, 0.5)
 # 口の形（web/avatar-core.js の closed・a・i・u・e・o）と、ロゼの口パクの絵の対応。ん・無音は閉じ。
 SHAPES = {'closed': '口パク_01_ん・無音_閉じ.jpg', 'a': '口パク_04_あ.jpg', 'i': '口パク_02_い.jpg',
           'u': '口パク_05_う・お.jpg', 'e': '口パク_03_え.jpg', 'o': '口パク_05_う・お.jpg'}
+# 丸い口（う・お）は表示しない。絵は作って残すが、参照は「い」の絵にする。
+ROUND_AS_I = ('u', 'o')
 
 
 def feather(width, height):
@@ -57,7 +59,8 @@ def build(source, out, shapes=SHAPES, scale=480 / 720):
     out.mkdir(parents=True, exist_ok=True)
     for shape, file in shapes.items():
         prepare(Image.open(Path(source) / file), scale).save(out / f'{shape}.png')
-    return {shape: f'{out.name}/{shape}.png' for shape in shapes}
+    shown = {shape: 'i' if shape in ROUND_AS_I and 'i' in shapes else shape for shape in shapes}
+    return {shape: f'{out.name}/{shown[shape]}.png' for shape in shapes}
 
 
 def main():
