@@ -44,7 +44,14 @@ class SpeechRuntime:
                 raise FileNotFoundError(f'Reference audio not found: {reference}')
             voice_args = ['--add-voice', 'reference=' + str(reference)]
         self.runtime_dir.mkdir(exist_ok=True)
-        self.log_file = (self.runtime_dir / 'speech.log').open('ab')
+        log_path = self.runtime_dir / 'speech.log'
+        try:
+            if os.stat(log_path).st_size >= 5 * 1024 * 1024:
+                os.replace(log_path, os.fspath(log_path) + '.1')
+        except OSError:
+            # サイズ確認やローテーションに失敗しても追記を試みる。
+            pass
+        self.log_file = log_path.open('ab')
         port = urlsplit(self.config['base_url']).port or 17864
         self.process = await asyncio.create_subprocess_exec(
             self.executable(), 'serve', self.config['model'], '--host', '127.0.0.1',
