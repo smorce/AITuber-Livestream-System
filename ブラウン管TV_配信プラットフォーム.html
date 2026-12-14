@@ -201,6 +201,62 @@ function updateSpeechUI(){
    : playingSpeech?(speechFlag?'● 発話動画をループ中':'発話フラグOFF：この発話動画の終了後に待機へ')
    : (speechFlag?'発話待ち：アイドリング動画の終了時に切り替え':'● アイドリング再生中'));
 }
+function createVideoFrameTracker(){
+ const entries=new WeakMap();
+ function updatePlayback(state,video,now){
+   if(state.fallback||state.presentedFrames!==null)return state;
+   if(video.paused||video.readyState<2||video.seeking){
+     return state.playingSince===null?state:{...state,playingSince:null};
+   }
+   if(state.playingSince===null)return {...state,playingSince:now,startTime:video.currentTime};
+   if(now-state.playingSince>500&&video.currentTime>state.startTime)return {...state,fallback:true};
+   return state;
+ }
+ function frameKey(state,video){return state.fallback?video.currentTime:state.presentedFrames;}
+ function shouldUploadVideoFrame(state,key,last){
+   return last.revision!==state.revision||last.fallback!==state.fallback||last.key!==key;
+ }
+ function reset(video,entry){
+   if(entry.callbackId!==undefined)video.cancelVideoFrameCallback?.(entry.callbackId);
+   const fallback=typeof video.requestVideoFrameCallback!=='function';
+   const source={};
+   entry.state=updatePlayback({fallback,presentedFrames:null,playingSince:null,revision:{},source},video,performance.now());
+   entry.callbackId=undefined;
+   if(fallback)return;
+   // 読み込み前のコールバックが遅れて届いても、新しいソースの状態には反映しない。
+   function onFrame(now,metadata){
+     if(entry.state.source!==source||entry.state.fallback)return;
+     entry.state.presentedFrames=metadata.presentedFrames;
+     entry.callbackId=video.requestVideoFrameCallback(onFrame);
+   }
+   entry.callbackId=video.requestVideoFrameCallback(onFrame);
+ }
+ function observe(video){
+   let entry=entries.get(video);
+   if(entry)return entry;
+   entry={};
+   entries.set(video,entry);
+   video.addEventListener('loadstart',()=>reset(video,entry));
+   video.addEventListener('seeked',()=>{
+     entry.state.revision={};
+     entry.state.playingSince=null;
+   });
+   reset(video,entry);
+   return entry;
+ }
+ function sample(video,now){
+   const entry=observe(video);
+   const state=updatePlayback(entry.state,video,now);
+   if(state.fallback&&!entry.state.fallback){
+     video.cancelVideoFrameCallback?.(entry.callbackId);
+     entry.callbackId=undefined;
+   }
+   entry.state=state;
+   return state;
+ }
+ return {observe,sample,frameKey,shouldUploadVideoFrame};
+}
+const videoFrames=createVideoFrameTracker();
 // 動画の切り替えを二段階に分ける：次のフレームが実際にデコードされるまで
 // 現在のWebGLテクスチャと位置設定を変えない（白フラッシュ対策）。
 let pendingTransition=null;
@@ -212,26 +268,25 @@ function switchVideo(next){
    video.play().catch(()=>{$('status').textContent='▶ 再生ボタンで再生';});
    return;
  }
- const t={from:video,to:next,decoded:false,started:false};
+ const frame=videoFrames.observe(next).state;
+ const t={from:video,to:next,presentedFrames:frame.presentedFrames,source:frame.source};
  pendingTransition=t;
  // 切り替え前の映像は最後のフレームのまま保持する。
  if(next.readyState>0){try{next.currentTime=0;}catch(e){}}
- if(typeof next.requestVideoFrameCallback==='function'){
-   next.requestVideoFrameCallback(()=>{
-     if(pendingTransition===t)t.decoded=true;
-   });
- }else{
-   // RVFC非対応ブラウザ：再生開始と再生時刻の進行を確認する。
-   next.addEventListener('playing',()=>{t.started=true;},{once:true});
- }
  next.play().catch(()=>{$('status').textContent='▶ 再生ボタンで再生';});
+ videoFrames.sample(next,performance.now());
  $('status').textContent='● 次の動画の表示準備中';
 }
 function finishPendingTransition(){
  const t=pendingTransition;
  if(!t)return;
- if(!t.to.videoWidth||t.to.readyState<2)return;
- if(!t.decoded&&!(typeof t.to.requestVideoFrameCallback!=='function'&&t.started&&t.to.currentTime>0.035))return;
+ const frame=videoFrames.sample(t.to,performance.now());
+ if(!t.to.videoWidth||t.to.readyState<2||t.to.seeking)return;
+ // rVFC が使えない環境でも、デコード済みで再生時刻が進んだら切り替える。
+ const decoded=frame.fallback
+   ? !t.to.paused&&t.to.currentTime>0.035
+   : frame.presentedFrames!==null&&(frame.source!==t.source||frame.presentedFrames!==t.presentedFrames);
+ if(!decoded)return;
  saveActiveTransform();
  t.from.pause();
  video=t.to;
@@ -608,6 +663,9 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
  const uni={};for(const key of ['tex','resolution','sourceSize','offset','zoom','rotation','curvature','fillFeather','edgeSeam','vignette','corners','scan','scanDensity','opacity','brightness','contrast','hasImage','depth','blur','focus','focusRadius','reflection','grain','grainSize','grainMotion','frameTime'])uni[key]=gl.getUniformLocation(program,key);
  gl.uniform1i(uni.tex,0);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
  let lastSource=null,lastTime=-1,hasValidFrame=false,lastMediaGeneration=mediaGeneration,lastWidth=16,lastHeight=9;
+ const lastVideoFrame={};
+ for(const clip of videos)videoFrames.observe(clip);
+ let observedVideos=videos.length;
  // canvas の表示寸法は ResizeObserver の通知で覚えておき、毎コマの getBoundingClientRect（レイアウトの強制）をしない。
  // canvas には枠・余白・祖先の transform がないため、contentRect と getBoundingClientRect の寸法は同じ。
  let rect=canvas.getBoundingClientRect();
@@ -619,6 +677,8 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
  function set2(key,x,y){const old=uniformValues[key];if(!old||old[0]!==x||old[1]!==y){uniformValues[key]=[x,y];gl.uniform2f(uni[key],x,y);}}
  function tick(){
    requestAnimationFrame(tick);
+   // コントローラーが後から追加した待機動画も監視する。
+   while(observedVideos<videos.length)videoFrames.observe(videos[observedVideos++]);
    if(!observer)rect=canvas.getBoundingClientRect();
    if(rect.width<1||rect.height<1)return;
    const dpr=Math.min(window.devicePixelRatio||1,2);const w=Math.round(rect.width*dpr),h=Math.round(rect.height*dpr);
@@ -636,12 +696,21 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
    const src=avatar||(isVideo?displayedVideo:still);
    const ready=avatar?true:isVideo?(displayedVideo.readyState>=2 && displayedVideo.videoWidth>0 && !displayedVideo.seeking):(still.complete&&still.naturalWidth>0);
    const sw=avatar?avatar.width:isVideo?displayedVideo.videoWidth:still.naturalWidth,sh=avatar?avatar.height:isVideo?displayedVideo.videoHeight:still.naturalHeight;
+   const frame=!avatar&&isVideo?videoFrames.sample(displayedVideo,performance.now()):null;
    // 静止画は同じ画像なら中身も同じなので、画像の URL が変わったときだけ転送する。
-   const frameTime=avatar?avatar.frameVersion:isVideo?displayedVideo.currentTime:still.currentSrc||still.src;
-   if(ready){
-     if(lastSource!==src||frameTime!==lastTime){
-       try{gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);lastSource=src;lastTime=frameTime;lastWidth=sw;lastHeight=sh;hasValidFrame=true;}catch(e){console.warn('映像テクスチャの更新エラー',e);}
-     }
+   const frameTime=frame?videoFrames.frameKey(frame,displayedVideo):avatar?avatar.frameVersion:still.currentSrc||still.src;
+   if(ready&&(lastSource!==src||(frame
+     ? sw!==lastWidth||sh!==lastHeight||videoFrames.shouldUploadVideoFrame(frame,frameTime,lastVideoFrame)
+     : frameTime!==lastTime))){
+       try{
+         gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);
+         lastSource=src;lastTime=frameTime;lastWidth=sw;lastHeight=sh;hasValidFrame=true;
+         if(frame){
+           lastVideoFrame.revision=frame.revision;
+           lastVideoFrame.fallback=frame.fallback;
+           lastVideoFrame.key=frameTime;
+         }
+       }catch(e){console.warn('映像テクスチャの更新エラー',e);}
    }
    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
    set2('resolution',w,h);
