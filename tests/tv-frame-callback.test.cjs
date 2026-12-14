@@ -2,7 +2,69 @@
 
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {crtHarness}=require('../bench/tv.bench.cjs');
+const vm=require('node:vm');
+const {crtHarness,tvHarness,read,TV_HTML}=require('../bench/tv.bench.cjs');
+
+function speechTransitionHarness({rvfc=true,deadlineRoute='both'}={}){
+ const html=read(TV_HTML);
+ const transition=html.slice(html.indexOf('function createVideoFrameTracker('),html.indexOf("idleVideo.addEventListener('ended'"));
+ // コントローラーを起動する前に、同じ VM と時計に HTML の切り替え処理を接続する。
+ const source="'use strict';\n"+transition+`
+ const clockInterval=globalThis.setInterval;
+ const clockTimeout=globalThis.setTimeout;
+ let skipTransitionTick=false;
+ const setInterval=(fn,ms)=>clockInterval(ms===25?()=>{if(!skipTransitionTick)fn();}:fn,ms);
+ const setTimeout=(fn,ms,...args)=>
+   ${deadlineRoute==='tick'}&&ms===300?undefined:clockTimeout(fn,ms,...args);
+ `+read('web/tv-controller.js');
+ const h=tvHarness({source});
+ const {sandbox,idleVideo,speechVideo}=h;
+ sandbox.saveActiveTransform=()=>{};
+ sandbox.loadActiveTransform=()=>{};
+ let frameRequests=0;
+ if(rvfc){
+   speechVideo.requestVideoFrameCallback=()=>++frameRequests;
+   speechVideo.cancelVideoFrameCallback=()=>{};
+ }
+ const evalInTV=code=>vm.runInContext(code,sandbox);
+ return {
+   ...h,
+   get pending(){return evalInTV('pendingTransition');},
+   draw(){sandbox.finishPendingTransition();},
+   async start(mode,{stalled=false}={}){
+     idleVideo.play();
+     await h.message({type:'hello',owner:true,generation:1,flag_lead:.3,audio_lead:.15,off_lead:.2,max_idle_overlap:.3});
+     await h.message({type:'utterance',id:'u1',generation:1,mode,url:'/test-audio',video_url:'/test-video'});
+     if(mode==='lipsync'){
+       speechVideo.dispatch('loadstart');
+       speechVideo.dispatch('loadeddata');
+       await h.step();
+     }
+     assert.equal(h.tv.snapshot().phase,'prepared');
+     if(mode==='fixed'){
+       idleVideo.currentTime=idleVideo.duration-.14;
+       await h.step(4);
+       assert.equal(h.tv.snapshot().phase,'playing');
+       assert.equal(this.pending,null);
+     }
+     if(deadlineRoute==='timer')evalInTV('skipTransitionTick=true');
+     if(stalled)speechVideo.playbackRate=0;
+     idleVideo.ended=true;
+     idleVideo.pause();
+     idleVideo.dispatch('ended');
+     assert.equal(this.pending?.to,speechVideo);
+     assert.equal(sandbox.video,idleVideo);
+     assert.equal(frameRequests,rvfc?1:0);
+   },
+   async advance(steps){
+     for(let i=0;i<steps;i++){
+       await h.step();
+       this.draw();
+     }
+   },
+   terminal(){return h.sends.filter(e=>['failed','cancelled','ended'].includes(e.type));},
+ };
+}
 
 test('60fps の動画は96回描画しても60回だけ転送する',()=>{
  const c=crtHarness({frameMs:1000/96,videoFps:60});
@@ -115,4 +177,112 @@ test('切り替え先で rVFC が発火しなくても再生時刻が進めば�
  c.frame();
  assert.equal(c.ctx.video,next);
  assert.equal(c.uploads.at(-1)[1],'next');
+});
+
+for(const [mode,label] of [['fixed','固定動画'],['lipsync','生成動画']]){
+ for(const route of ['timer','tick']){
+   test(`${label}の ${route} は rVFC のフォールバックまで切り替えを待つ`,async()=>{
+     const h=speechTransitionHarness({deadlineRoute:route});
+     await h.start(mode);
+     const transition=h.pending;
+     await h.advance(13);
+     assert.deepEqual(h.terminal(),[]);
+     assert.equal(h.pending,transition);
+     await h.advance(7);
+     assert.equal(h.sandbox.video,h.idleVideo);
+     assert.equal(h.pending,transition);
+     await h.advance(1);
+     assert.equal(h.sandbox.video,h.speechVideo);
+     assert.equal(h.pending,null);
+     assert.deepEqual(h.terminal(),[]);
+   });
+
+   test(`${label}の ${route} は再生時刻が止まったままなら期限内に失敗する`,async()=>{
+     const h=speechTransitionHarness({deadlineRoute:route});
+     await h.start(mode,{stalled:true});
+     await h.advance(23);
+     assert.deepEqual(h.terminal(),[]);
+     assert.equal(h.pending?.to,h.speechVideo);
+     await h.advance(1);
+     if(route==='tick'){
+       assert.deepEqual(h.terminal(),[]);
+       await h.advance(1);
+     }
+     assert.deepEqual(h.terminal().map(e=>[e.type,e.message]),[[
+       'failed',
+       mode==='lipsync'&&route==='timer'?'Generated video transition timeout':'Speech video transition timeout',
+     ]]);
+     assert.notEqual(h.pending?.to,h.speechVideo);
+     assert.notEqual(h.sandbox.video,h.speechVideo);
+   });
+ }
+}
+
+test('rVFC 非対応の短い生成動画は初回描画前に終了しても確定し、終了通知は1回だけ送る',async()=>{
+ const h=speechTransitionHarness({rvfc:false});
+ h.speechVideo.duration=.025;
+ await h.start('lipsync');
+ h.speechVideo.dispatch('playing');
+ await h.step();
+ assert.equal(h.speechVideo.ended,true);
+ assert.equal(h.speechVideo.paused,true);
+ assert.deepEqual(h.terminal(),[]);
+ h.draw();
+ assert.equal(h.sandbox.video,h.speechVideo);
+ assert.notEqual(h.pending?.to,h.speechVideo);
+ assert.deepEqual(h.terminal().map(e=>e.type),['ended']);
+ await h.advance(2);
+ assert.deepEqual(h.terminal().map(e=>e.type),['ended']);
+ assert.equal(h.sends.filter(e=>e.type==='audio_ended').length,1);
+});
+
+test('rVFC 非対応では playing 後に初回描画前で一時停止しても短い動画への切り替えを確定する',async()=>{
+ const h=speechTransitionHarness({rvfc:false});
+ await h.start('fixed');
+ h.speechVideo.dispatch('playing');
+ h.speechVideo.currentTime=.025;
+ h.speechVideo.pause();
+ h.draw();
+ assert.equal(h.sandbox.video,h.speechVideo);
+ assert.equal(h.pending,null);
+});
+
+test('rVFC 非対応でも切り替え前や変更前のソースの playing で保留を解かない',async()=>{
+ const h=speechTransitionHarness({rvfc:false});
+ vm.runInContext('videoFrames.observe(speechVideo)',h.sandbox);
+ h.speechVideo.play();
+ h.speechVideo.dispatch('playing');
+ h.speechVideo.pause();
+ await h.start('fixed');
+ const transition=h.pending;
+ h.speechVideo.pause();
+ h.draw();
+ assert.equal(h.pending,transition);
+
+ h.speechVideo.play();
+ h.speechVideo.dispatch('playing');
+ h.speechVideo.pause();
+ h.speechVideo.ended=true;
+ h.speechVideo.dispatch('ended');
+ h.speechVideo.src='replacement';
+ h.speechVideo.dispatch('loadstart');
+ h.speechVideo.ended=false;
+ h.draw();
+ assert.equal(h.pending,transition);
+
+ h.speechVideo.play();
+ h.speechVideo.dispatch('playing');
+ h.speechVideo.pause();
+ h.draw();
+ assert.equal(h.sandbox.video,h.speechVideo);
+ assert.equal(h.pending,null);
+ assert.deepEqual(h.terminal(),[]);
+});
+
+test('rVFC 非対応の切り替えには初回通知の猶予を適用しない',async()=>{
+ const h=speechTransitionHarness({rvfc:false,deadlineRoute:'timer'});
+ await h.start('lipsync',{stalled:true});
+ await h.advance(12);
+ assert.deepEqual(h.terminal().map(e=>e.message),['Generated video transition timeout']);
+ assert.notEqual(h.pending?.to,h.speechVideo);
 });
