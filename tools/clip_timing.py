@@ -18,6 +18,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+if __package__:
+    from .even_motion import raw_frames
+else:
+    from even_motion import raw_frames
+
 SIZE, MOVE = 120, 1.2
 KEEP_BEFORE, KEEP_AFTER, KEEP_ARRIVAL = 2, 4, 2
 
@@ -27,20 +32,22 @@ def read_gray(path):
     probe = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
                             '-of', 'csv=p=0', str(path)], capture_output=True, text=True, check=True).stdout
     w, h = map(int, probe.strip().split(','))
-    data = np.frombuffer(subprocess.run(command, capture_output=True, check=True).stdout, np.uint8).reshape(-1, h, w)
-    return [cv2.resize(f, (SIZE, SIZE), interpolation=cv2.INTER_AREA).astype(np.float32) for f in data]
+    return [
+        cv2.resize(np.frombuffer(frame, np.uint8).reshape(h, w), (SIZE, SIZE),
+                   interpolation=cv2.INTER_AREA).astype(np.float32)
+        for frame in raw_frames(command, w * h)
+    ]
 
 
 def active(frames):
     """動いている最初と最後のコマ。動きがなければ None。"""
-    moving = [i for i, f in enumerate(frames) if np.abs(f - frames[0]).mean() > MOVE]
-    if not moving:
+    first = next((i for i, f in enumerate(frames) if np.abs(f - frames[0]).mean() > MOVE), None)
+    if first is None:
         return None
-    still = [i for i, f in enumerate(frames) if np.abs(f - frames[-1]).mean() > MOVE]
+    last = next((i for i in range(len(frames) - 1, first - 1, -1)
+                 if np.abs(frames[i] - frames[-1]).mean() > MOVE), None)
     # 最後のコマとの差がどこも小さい・動きの始めが終わりより後なら、切る所はない。
-    if not still or moving[0] > still[-1]:
-        return None
-    return moving[0], still[-1]
+    return (first, last) if last is not None else None
 
 
 def loop_timing(frames):

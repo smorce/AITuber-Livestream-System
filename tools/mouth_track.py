@@ -23,6 +23,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+if __package__:
+    from .even_motion import raw_frames
+else:
+    from even_motion import raw_frames
+
 Pose = namedtuple('Pose', 'x y angle scale')
 # 顔まわりの範囲（口の枠の幅・高さを単位、口の枠の中心から）。目・鼻・あごの線が入り、髪の房は入りにくい。
 FACE = (-0.85, 0.85, -1.2, 0.4)
@@ -83,14 +88,18 @@ def warp_points(m, u, v):
     return m[0, 0] * u + m[0, 1] * v + m[0, 2], m[1, 0] * u + m[1, 1] * v + m[1, 2]
 
 
-def lucas_kanade(template, key, image, m, u, v, iterations=30):
-    """template を key で置いた顔まわりが image の m の位置に重なるよう m を直す（逆合成法、外れ値に強い重み）。"""
+def reference_samples(template, key, u, v):
     km = matrix(key)
     T = sample(template, *warp_points(km, u, v))
     gx = (sample(template, *warp_points(km, u + 1, v)) - sample(template, *warp_points(km, u - 1, v))) / 2
     gy = (sample(template, *warp_points(km, u, v + 1)) - sample(template, *warp_points(km, u, v - 1))) / 2
     sd = np.stack([gx * u + gy * v, -gx * v + gy * u, gx, gy], 1).astype(np.float64)
-    t_mean, t_std = T.mean(), T.std() + 1e-6
+    return T, sd, T.mean(), T.std() + 1e-6
+
+
+def lucas_kanade(template, key, image, m, u, v, iterations=30, *, samples=None):
+    """template を key で置いた顔まわりが image の m の位置に重なるよう m を直す（逆合成法、外れ値に強い重み）。"""
+    T, sd, t_mean, t_std = reference_samples(template, key, u, v) if samples is None else samples
     error = 1.0
     for _ in range(iterations):
         x, y = warp_points(m, u, v)
@@ -110,7 +119,7 @@ def lucas_kanade(template, key, image, m, u, v, iterations=30):
     return m, error
 
 
-def align(template, key, image, start, size, blurred=None):
+def align(template, key, image, start, size, blurred=None, *, levels=None):
     """template 上で key に置いた口の顔まわりを image に重ね、image 上の口の Pose と合わなさを返す。
 
     blurred を渡すと、ぼかした画像を使い回す（{sigma: (template, image)}）。
@@ -119,8 +128,12 @@ def align(template, key, image, start, size, blurred=None):
     error = 1.0
     for sigma in BLURS:
         t, i = blurred[sigma] if blurred else (blur(template, sigma), blur(image, sigma))
-        u, v = region(size, step=max(1, int(sigma / 2)))
-        m, error = lucas_kanade(t, key, i, m, u, v)
+        if levels is None:
+            u, v = region(size, step=max(1, int(sigma / 2)))
+            samples = None
+        else:
+            u, v, samples = levels[sigma]
+        m, error = lucas_kanade(t, key, i, m, u, v, samples=samples)
     return pose_of(m), error
 
 
@@ -132,34 +145,52 @@ def detect(reference, mouth, keyframe, size, reach=40, angles=(-12, -6, 0, 6, 12
     T = (T - T.mean()) / (T.std() + 1e-6)
     best = (np.inf, mouth)
     # まず平行移動と回転を粗く探し、そこから細かく合わせる。
+    offsets = np.arange(-reach, reach + 1, 2)
+    dy, dx = (grid.ravel() for grid in np.meshgrid(offsets, offsets, indexing='ij'))
+    batch_size = 16
     for angle in angles:
-        for dy in range(-reach, reach + 1, 2):
-            for dx in range(-reach, reach + 1, 2):
-                guess = Pose(mouth.x + dx, mouth.y + dy, mouth.angle + angle, mouth.scale)
-                values = sample(k, *warp_points(matrix(guess), u, v))
-                values = (values - values.mean()) / (values.std() + 1e-6)
-                cost = float(((values - T) ** 2).mean())
-                if cost < best[0]:
-                    best = (cost, guess)
+        guess = Pose(mouth.x, mouth.y, mouth.angle + angle, mouth.scale)
+        m = matrix(guess)
+        x, y = m[0, 0] * u + m[0, 1] * v, m[1, 0] * u + m[1, 1] * v
+        for i in range(0, len(dx), batch_size):
+            batch = slice(i, i + batch_size)
+            xs = x + (mouth.x + dx[batch]).astype(x.dtype)[:, None]
+            ys = y + (mouth.y + dy[batch]).astype(y.dtype)[:, None]
+            values = sample(k, xs, ys)
+            values = (values - values.mean(axis=1, keepdims=True)) / (values.std(axis=1, keepdims=True) + 1e-6)
+            costs = np.mean((values - T) ** 2, axis=1)
+            costs[np.isnan(costs)] = np.inf
+            j = int(costs.argmin())
+            if costs[j] < best[0]:
+                best = (float(costs[j]), guess._replace(x=mouth.x + int(dx[i + j]), y=mouth.y + int(dy[i + j])))
     pose, _ = align(reference, mouth, keyframe, best[1], size)
     return pose
 
 
 def track(frames, first, last, size):
     """各コマの口の Pose。first・last は最初と最後のコマ（キーフレーム）の口。"""
-    frames = [gray(f) for f in frames]
+    frames = list(frames)
     cache = {}
 
     def blurred(index):
         if index not in cache:
-            cache[index] = {s: blur(frames[index], s) for s in BLURS}
+            image = gray(frames[index])
+            cache[index] = {s: blur(image, s) for s in BLURS}
         return cache[index]
 
     def run(order, key_index, key):
         results, pose = {}, key
+        if not order:
+            return results
+        template = blurred(key_index)
+        levels = {}
+        for sigma in BLURS:
+            u, v = region(size, step=max(1, int(sigma / 2)))
+            levels[sigma] = u, v, reference_samples(template[sigma], key, u, v)
         for index in order:
-            pair = {s: (blurred(key_index)[s], blurred(index)[s]) for s in BLURS}
-            pose, error = align(frames[key_index], key, frames[index], pose, size, blurred=pair)
+            image = blurred(index)
+            pair = {s: (template[s], image[s]) for s in BLURS}
+            pose, error = align(frames[key_index], key, frames[index], pose, size, blurred=pair, levels=levels)
             results[index] = (pose, error)
         return results
 
@@ -215,11 +246,15 @@ def cut(frame, pose, size):
 
 # ---- 動画の読み書きと実行 ----
 
-def read_video(path, size):
+def iter_video(path, size):
     command = ['ffmpeg', '-v', 'error', '-i', str(path), '-vf', f'scale={size}:{size}:flags=lanczos',
                '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
-    data = subprocess.run(command, capture_output=True, check=True).stdout
-    return list(np.frombuffer(data, np.uint8).reshape(-1, size, size, 3))
+    for data in raw_frames(command, size * size * 3):
+        yield np.frombuffer(data, np.uint8).reshape(size, size, 3)
+
+
+def read_video(path, size):
+    return list(iter_video(path, size))
 
 
 def video_fps(path):
@@ -240,8 +275,9 @@ def reference_mouth(manifest_path, face='neutral'):
 def analyze(video, manifest, face='neutral'):
     reference, mouth, size = reference_mouth(manifest, face)
     frames = read_video(video, reference.shape[1])
-    first = detect(gray(reference), mouth, gray(frames[0]), size)
-    last = detect(gray(reference), mouth, gray(frames[-1]), size)
+    ref_gray = gray(reference)
+    first = detect(ref_gray, mouth, gray(frames[0]), size)
+    last = detect(ref_gray, mouth, gray(frames[-1]), size)
     poses = track(frames, first, last, size)
     return {'video': Path(video).name, 'fps': video_fps(video), 'size': reference.shape[1],
             'mouth': {'width': size[0], 'height': size[1]},

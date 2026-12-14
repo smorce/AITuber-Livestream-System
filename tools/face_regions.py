@@ -10,6 +10,7 @@
 結果はコマごとの 0〜9 の文字列（9 = 隠れていない）。tools/build_avatar_videos.py が videos.json に入れる。
 """
 import argparse
+from contextlib import closing
 import json
 import sys
 from pathlib import Path
@@ -49,23 +50,27 @@ def _sample(image, x, y):
 
 def differences(frames, poses, reference, reference_pose):
     """コマごと・範囲ごとの、基準の絵との違い。"""
-    ref = {name: cv2.GaussianBlur(reference.astype(np.float32), (0, 0), sigma) for name, (_, _, _, sigma) in REGIONS.items()}
     uvs = {name: points(radii) for name, (_, radii, _, _) in REGIONS.items()}
+    reference = reference.astype(np.float32)
+    ref = {name: _sample(cv2.GaussianBlur(reference, (0, 0), sigma), *coords(reference_pose, center, uvs[name], turn))
+           for name, (center, _, turn, sigma) in REGIONS.items()}
     out = {name: [] for name in REGIONS}
-    for frame, pose in zip(frames, poses):
+    for pose, frame in zip(poses, frames):
         frame = frame.astype(np.float32)
         for name, (center, _, turn, sigma) in REGIONS.items():
             a = _sample(cv2.GaussianBlur(frame, (0, 0), sigma), *coords(pose, center, uvs[name], turn))
-            b = _sample(ref[name], *coords(reference_pose, center, uvs[name], turn))
-            out[name].append(float(np.percentile(np.abs(a - b).mean(axis=1), 90)))
+            out[name].append(float(np.percentile(np.abs(a - ref[name]).mean(axis=1), 90)))
     return out
 
 
 def weights(diffs, low, high, fps=24):
     """違いを 0〜9 の文字列にする。隠れたコマの前後 REACH 秒も小さい方にそろえる。"""
     w = np.clip((high - np.asarray(diffs, float)) / (high - low), 0, 1)
-    reach = round(REACH * fps)
-    near = np.array([w[max(0, i - reach):i + reach + 1].min() for i in range(len(w))])
+    if not len(w):
+        return ''
+    reach = min(round(REACH * fps), len(w) - 1)
+    padded = np.pad(w, reach, constant_values=np.inf)
+    near = np.lib.stride_tricks.sliding_window_view(padded, 2 * reach + 1).min(axis=1)
     return ''.join(str(int(round(x * 9))) for x in near)
 
 
@@ -73,11 +78,13 @@ def measure(video, manifest):
     from tools import mouth_track as mt
     reference, center, _ = mt.reference_mouth(manifest)
     track = json.loads(Path(video).with_name(Path(video).stem + '.track.json').read_text(encoding='utf-8'))
-    frames = mt.read_video(video, reference.shape[1])
     poses = [mt.Pose(*p) for p in track['frames']]
-    if len(frames) != len(poses):
-        raise ValueError(f'{Path(video).name}: {len(frames)} frames but {len(poses)} tracked poses')
-    return {name: weights(d, *THRESHOLDS[name], track['fps']) for name, d in differences(frames, poses, reference, center).items()}
+    with closing(mt.iter_video(video, reference.shape[1])) as frames:
+        diffs = differences(frames, poses, reference, center)
+        count = len(diffs['chin']) + sum(1 for _ in frames)
+    if count != len(poses):
+        raise ValueError(f'{Path(video).name}: {count} frames but {len(poses)} tracked poses')
+    return {name: weights(d, *THRESHOLDS[name], track['fps']) for name, d in diffs.items()}
 
 
 def main():

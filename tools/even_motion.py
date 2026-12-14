@@ -13,10 +13,13 @@
 使い方: python tools/even_motion.py <出力先フォルダ> <動画>...（止まりの割合 MIN_STALLS 未満の動画はそのまま写す）
 """
 import argparse
+from contextlib import closing
+from functools import lru_cache
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryFile
 
 import numpy as np
 
@@ -78,19 +81,46 @@ def probe(path):
     return int(out[0]), int(out[1]), num / den
 
 
-def read(path, width, height):
+def raw_frames(command, size):
+    """ffmpeg の出力を 1 コマずつ読み、途中で閉じた場合もプロセスを回収する。"""
+    if size <= 0:
+        raise ValueError('Raw video frame size must be positive')
+    with TemporaryFile() as errors, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as proc:
+        try:
+            while len(frame := proc.stdout.read(size)) == size:
+                yield frame
+            if proc.wait():
+                errors.seek(0)
+                raise subprocess.CalledProcessError(proc.returncode, command, stderr=errors.read())
+            if frame:
+                raise ValueError(f'Incomplete raw video frame: expected {size} bytes, received {len(frame)}')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def yuv_frames(path, width, height):
     """コマを YUV のまま読む（色の変換をしないため）。"""
-    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'],
-                         capture_output=True, check=True).stdout
-    size = width * height * 3 // 2
-    return [raw[i:i + size] for i in range(0, len(raw), size)]
+    command = ['ffmpeg', '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-']
+    return raw_frames(command, width * height * 3 // 2)
+
+
+def read(path, width, height):
+    return list(yuv_frames(path, width, height))
 
 
 def differences(frames, width, height):
-    gray = [np.frombuffer(f[:width * height], np.uint8).reshape(height, width) for f in frames]
     step = width // SIZE
-    small = [g[:step * SIZE, :step * SIZE].reshape(SIZE, step, SIZE, step).mean(axis=(1, 3)) for g in gray]
-    return [float(np.abs(b - a).mean()) for a, b in zip(small, small[1:])]
+    side = step * SIZE
+    previous = None
+    diffs = []
+    for frame in frames:
+        gray = np.frombuffer(frame, np.uint8, count=width * height).reshape(height, width)
+        small = gray[:side, :side].reshape(SIZE, step, SIZE, step).mean(axis=(1, 3))
+        if previous is not None:
+            diffs.append(float(np.abs(small - previous).mean()))
+        previous = small
+    return diffs
 
 
 def at(frames, x, diffs=None):
@@ -112,19 +142,44 @@ def encode_command(path, width, height, fps):
 
 
 def write(path, frames, width, height, fps):
-    subprocess.run(encode_command(path, width, height, fps), input=b''.join(frames), check=True)
+    command = encode_command(path, width, height, fps)
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as proc:
+        try:
+            with proc.stdin:
+                for frame in frames:
+                    proc.stdin.write(frame)
+        except BrokenPipeError:
+            if not proc.wait():
+                raise
+        if proc.wait():
+            raise subprocess.CalledProcessError(proc.returncode, command)
 
 
 def even(video, out_dir):
     width, height, fps = probe(video)
-    frames = read(video, width, height)
-    diffs = differences(frames, width, height)
-    share = stalls(diffs, fps)
     target = Path(out_dir) / Path(video).name
-    if share < MIN_STALLS:
-        shutil.copy2(video, target)
-        return share, False
-    write(target, [at(frames, x, diffs) for x in schedule(diffs, fps)], width, height, fps)
+    frame_bytes = width * height * 3 // 2
+    with TemporaryFile() as store, closing(yuv_frames(video, width, height)) as decoded:
+        # 並べ替えに使うコマは一時ファイルに置き、計測中は白黒の前後 2 コマだけを比べる。
+        def saved_frames():
+            for frame in decoded:
+                store.write(frame)
+                yield frame
+
+        diffs = differences(saved_frames(), width, height)
+        share = stalls(diffs, fps)
+        if share < MIN_STALLS:
+            shutil.copy2(video, target)
+            return share, False
+
+        class Frames:
+            @lru_cache(maxsize=2)
+            def __getitem__(self, index):
+                store.seek(index * frame_bytes)
+                return store.read(frame_bytes)
+
+        frames = Frames()
+        write(target, (at(frames, x, diffs) for x in schedule(diffs, fps)), width, height, fps)
     return share, True
 
 

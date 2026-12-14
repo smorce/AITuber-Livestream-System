@@ -144,7 +144,7 @@ def motion_issues(masks, factor=3.0, floor=4.0, area_tol=0.2):
     centers, areas = [], []
     for mask in masks:
         weight = np.asarray(mask, dtype=np.float64)
-        ys, xs = np.mgrid[:weight.shape[0], :weight.shape[1]]
+        ys, xs = np.ogrid[:weight.shape[0], :weight.shape[1]]
         area = weight.sum()
         areas.append(area)
         centers.append((float((xs * weight).sum() / area), float((ys * weight).sum() / area)) if area else None)
@@ -172,13 +172,22 @@ def pose_gap(image, target, region, search=6):
     image を何 px ずらすと target に一番合うかを探す。before/after はずらす前後の差（RGB の差の合計の平均）。"""
     image = image.astype(np.float64)
     target = target.astype(np.float64)
-    inside = np.asarray(region) > 0.5
-    if not inside.any():
+    ys, xs = np.nonzero(np.asarray(region) > 0.5)
+    if not len(ys):
         return Gap(0.0, 0.0, 0.0)
 
-    def diff(dx, dy):
-        moved = np.roll(np.roll(image, dy, axis=0), dx, axis=1)
-        return float(np.abs(moved - target).sum(axis=2)[inside].mean())
+    height, width = image.shape[:2]
+    if len(ys) == height * width:
+        def diff(dx, dy):
+            moved = np.roll(image, (dy, dx), axis=(0, 1))
+            return float(np.abs(moved - target).sum(axis=2).mean())
+    else:
+        # np.roll と同じ端の折り返しで、検査範囲の画素だけを引く。
+        selected = target[ys, xs]
+
+        def diff(dx, dy):
+            moved = image[(ys - dy) % height, (xs - dx) % width]
+            return float(np.abs(moved - selected).sum(axis=1).mean())
 
     before = diff(0, 0)
     best = (before, 0, 0)
