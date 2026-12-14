@@ -360,3 +360,44 @@ def test_check_confirms_short_video_plan_regression(tmp_path, quick, first, foll
     assert (f'悪化: avatar-core.{key}' in result.stdout) is (status == 1 and count == 100)
     assert ('悪化: avatar-core.count' in result.stdout) is (count == 200)
     assert json.loads(result.stdout.splitlines()[0])['areas']['avatar-core'][key] == first
+
+
+def write_slow_video_plan_core(tmp_path, cold_calls):
+    """videoPlan の20件の身ぶり呼び出しだけを、通常2 ms・最初の cold_calls 回は60 ms 余分に待たせる偽の実装。"""
+    real = Path(__file__).resolve().parents[1] / 'web/avatar-core.js'
+    core = tmp_path / 'slow-core.js'
+    core.write_text(
+        f'const real = require({json.dumps(str(real))});\n'
+        'let calls = 0;\n'
+        'const wait = ms => { const end = process.hrtime.bigint() + BigInt(ms * 1e6); while (process.hrtime.bigint() < end); };\n'
+        'module.exports = {...real, videoPlan(graph, duration, cues) {\n'
+        '  if (cues.length !== 20) return real.videoPlan(graph, duration, cues);\n'
+        f'  calls++; wait({cold_calls} < 0 || calls <= {cold_calls} ? 62 : 2); return {{}};\n'
+        '}};\n',
+        encoding='utf-8',
+    )
+    bench = tmp_path / 'bench'
+    bench.mkdir()
+    (bench / 'avatar_core.bench.cjs').symlink_to(RUN.parent / 'avatar_core.bench.cjs')
+    baseline = tmp_path / 'baseline.json'
+    baseline.write_text(json.dumps({'areas': {'avatar-core': {'videoPlan_60s_20cues': 2}}, 'quick': True}),
+                        encoding='utf-8')
+    return core, bench, baseline
+
+
+@pytest.mark.parametrize(('cold_calls', 'status'), [
+    (0, 0),    # 悪化なし
+    (2, 0),    # プロセス内の最初の2試行だけ遅い（JIT の冷え）。ウォームアップで結果に含めない
+    (-1, 1),   # 全試行が遅い継続的な悪化（25%超かつ下限5 ms超）は、再計測後も終了コード1
+])
+def test_check_video_plan_warmup_absorbs_cold_trials_only(tmp_path, monkeypatch, cold_calls, status):
+    core, bench, baseline = write_slow_video_plan_core(tmp_path, cold_calls)
+    monkeypatch.setenv('AVATAR_CORE', str(core))
+    result = subprocess.run(
+        [sys.executable, str(RUN), '--bench-dir', str(bench), '--quick', '--repeat', '1', '--check',
+         '--baseline', str(baseline)], capture_output=True, text=True)
+
+    assert result.returncode == status, result.stdout + result.stderr
+    assert ('悪化: avatar-core.videoPlan_60s_20cues' in result.stdout) is (status == 1)
+    value = json.loads(result.stdout.splitlines()[0])['areas']['avatar-core']['videoPlan_60s_20cues']
+    assert (value > 60) is (status == 1), value

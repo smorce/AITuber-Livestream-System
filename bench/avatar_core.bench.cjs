@@ -61,9 +61,10 @@ function speechOf(core,rate,seconds,channels){
 // ---- 計測 ----
 let sink=0;
 function median(a){const s=[...a].sort((x,y)=>x-y);return s[s.length>>1];}
-// fn を reps 回測り、中央値（ms）。setup は計測外。
-function timeMs(fn,reps,setup){
+// fn を reps 回測り、中央値（ms）。setup は計測外。最初の warmup 回は試すだけで結果に含めない。
+function timeMs(fn,reps,setup,warmup=0){
   const out=[];
+  for(let w=0;w<warmup;w++)sink+=+!!fn(setup?setup():undefined);
   for(let r=0;r<reps;r++){
     const arg=setup?setup():undefined;
     const t0=process.hrtime.bigint();sink+=+!!fn(arg);out.push(Number(process.hrtime.bigint()-t0)/1e6);
@@ -129,7 +130,8 @@ function main(){
   for(const n of [1,5,20]){
     const cues=cuesFor(n,60);
     put(`videoLead_60s_${n}cues`,timeMs(()=>core.videoLead(graph,cues,60),reps),'ms');
-    put(`videoPlan_60s_${n}cues`,timeMs(()=>core.videoPlan(graph,60,cues),QUICK&&n===20?3:reps),'ms');
+    // 1プロセス内の最初の1〜2回は JIT が冷えて約45 msかかるため、2回のウォームアップを除く（docs/perf/README.md 第5便C）。
+    put(`videoPlan_60s_${n}cues`,timeMs(()=>core.videoPlan(graph,60,cues),QUICK&&n===20?3:reps,undefined,2),'ms');
     if(!QUICK||n<20)put(`videoSpeech_60s_${n}cues`,timeMs(()=>core.videoSpeech(graph,cues,60),reps),'ms');
   }
 
