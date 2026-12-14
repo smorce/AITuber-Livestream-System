@@ -73,7 +73,10 @@ def _extract_clips(graph):
 
 def _extract_gestures(manifest, graph):
     if graph is not None:
-        return tuple(dict.fromkeys(tag for tags in graph['keyframes'].values() for tag in tags))
+        try:
+            return tuple(dict.fromkeys(tag for tags in graph['keyframes'].values() for tag in tags))
+        except KeyError:
+            pass
     return tuple(manifest.get('tags', {}))
 
 
@@ -134,7 +137,10 @@ def record_video_diag(event):
             if _diag_dir_ready != parent:
                 parent.mkdir(parents=True, exist_ok=True)
                 _diag_dir_ready = parent
-            video_diag.append(VIDEO_DIAG_PATH, data)
+            if not video_diag.append(VIDEO_DIAG_PATH, data) and not parent.is_dir():
+                # 稼働中にフォルダが消されたら、1回だけ作り直して書き直す。
+                parent.mkdir(parents=True, exist_ok=True)
+                video_diag.append(VIDEO_DIAG_PATH, data)
     except Exception as error:  # noqa: BLE001
         log.warning('Video diagnostics skipped: %s', error)
 
@@ -700,13 +706,15 @@ async def chat(request: Request):
 
 @app.post('/api/clear')
 async def clear():
+    # 後始末を待つ間に始まった次の発話は消さない（開始時点のタスクだけを取り消す）。
+    llm_task, synth_task = hub.llm_task, hub.synth_task
     videos = hub.clear_state(cleanup_videos=False)
     for ident in videos:
         await asyncio.to_thread(hub.video_runtime.cleanup, ident)
-    if hub.llm_task:
-        hub.llm_task.cancel()
-    if hub.synth_task and not hub.synth_task.cancelling():
-        hub.synth_task.cancel()
+    if llm_task:
+        llm_task.cancel()
+    if synth_task and not synth_task.cancelling():
+        synth_task.cancel()
     if hub.owner:
         await hub.owner.send_json({'type': 'clear', 'generation': hub.generation})
     await hub.notify({'type':'speech_snapshot', 'generation':hub.generation, 'states':[], 'tv':hub.tv_status()})
@@ -745,13 +753,13 @@ async def websocket(ws: WebSocket):
     if owner:
         hub.owner = ws
         hub.ready = False
-    await ws.send_json({'type': 'hello', 'owner': owner, 'generation': hub.generation, **CONFIG['playback']})
-    if monitor:
-        await ws.send_json({'type':'speech_snapshot', 'generation':hub.generation,
-                            'states':list(hub.speech_states.values()), 'tv':hub.tv_status()})
-    elif owner:
-        await hub.notify({'type':'tv_status', **hub.tv_status()})
     try:
+        await ws.send_json({'type': 'hello', 'owner': owner, 'generation': hub.generation, **CONFIG['playback']})
+        if monitor:
+            await ws.send_json({'type':'speech_snapshot', 'generation':hub.generation,
+                                'states':list(hub.speech_states.values()), 'tv':hub.tv_status()})
+        elif owner:
+            await hub.notify({'type':'tv_status', **hub.tv_status()})
         while True:
             event = await ws.receive_json()
             if event.get('type') == 'ping':
@@ -809,14 +817,17 @@ async def websocket(ws: WebSocket):
         if hub.owner is ws:
             hub.owner = None
             hub.ready = False
-            if hub.current:
-                hub.audio.pop(hub.current, None)
-                hub.gestures.pop(hub.current, None)
-                if hub.video.pop(hub.current, None):
-                    await asyncio.to_thread(hub.video_runtime.cleanup, hub.current)
-                hub.reserved.discard(hub.current)
-                await hub.set_speech_status(hub.current, 'failed', hub.generation, message='TV disconnected; active speech cancelled')
-                hub.current = None
+            # 待つ間に clear や新しい接続が次の発話を始めても、この接続の発話だけを片付ける。
+            ident, generation = hub.current, hub.generation
+            if ident:
+                hub.audio.pop(ident, None)
+                hub.gestures.pop(ident, None)
+                hub.reserved.discard(ident)
+                if hub.video.pop(ident, None):
+                    await asyncio.to_thread(hub.video_runtime.cleanup, ident)
+                if hub.current == ident:
+                    hub.current = None
+                await hub.set_speech_status(ident, 'failed', generation, message='TV disconnected; active speech cancelled')
             await hub.notify({'type':'tv_status', **hub.tv_status()})
 
 
@@ -871,14 +882,14 @@ def _collect_public(root: Path) -> set[str]:
               'web/avatar-core.js', 'web/avatar-player.js', TV}
     with os.scandir(root) as it:
         for entry in it:
-            if os.path.splitext(entry.name)[1].lower() in ('.mp4', '.png'):
+            if os.path.splitext(entry.name)[1].lower() in ('.mp4', '.png') and os.path.exists(entry.path):
                 public.add(entry.name)
     avatar_dir = root / 'avatar'
     if avatar_dir.is_dir():
         for dirpath, _, filenames in os.walk(avatar_dir):
             rel_dir = os.path.relpath(dirpath, root).replace(os.sep, '/')
             for fn in filenames:
-                if os.path.splitext(fn)[1].lower() in ('.png', '.json', '.mp4'):
+                if os.path.splitext(fn)[1].lower() in ('.png', '.json', '.mp4') and os.path.exists(os.path.join(dirpath, fn)):
                     public.add(f'{rel_dir}/{fn}')
     return public
 
