@@ -31,7 +31,9 @@ $UV python bench/run.py --repeat 5 --record
 | `--check [--baseline PATH]` | ベンチ開始前に比較元を読み込む。`--out` が同じファイルを指す場合も、読み込み済みの値と比べて今回の値を書き出す |
 
 ベンチ開始前に Git の短いコミット SHA を取得する。取得に失敗した場合や実行回数が不正な場合はエラーで終了する。
-各ベンチの終了コードが非ゼロ、標準出力が空、または最終行が不正な場合はベンチ名を示して終了する。
+各ベンチの終了コードが非ゼロ、標準出力を復号できない、標準出力が空、または最終行が不正な場合は、
+ベンチ名を示して終了する。復号エラーでは `<benchmark name>: could not decode benchmark output` を標準エラー出力に表示し、
+集約 JSON の出力・保存前に終了する。
 
 ### 悪化の判定（`--check`）
 
@@ -40,9 +42,11 @@ $UV python bench/run.py --repeat 5 --record
 - 末尾 `_rate`・`_fps`、server の `video_diag_append_ops_s`、avatar-player の `pose_calls_before_first_render` は値が小さくなると悪化する。それ以外は値が大きくなると悪化する。
 - baseline にない領域・項目、今回の計測にない項目は警告だけ出す（終了コードに影響しない）。
   baseline と `quick` が違うときも警告する。
-- 短縮版同士の比較で `avatar-core.videoPlan_60s_20cues` が両方の境界を超えた場合は、
+- `--check` と `--out` または `--record` を併用すると、保存する初回集約値を判定に使う。
+  悪化した場合も集約 JSON を保存し、悪化を報告して終了コード1を返す。
+- 保存指定のない短縮版同士の比較で `avatar-core.videoPlan_60s_20cues` が両方の境界を超えた場合は、
   `avatar_core.bench.cjs` を独立したプロセスで5回追加実行する。追加試行の中央値も同じ境界を超えた場合に悪化と判定する。
-  追加試行の中央値は標準エラー出力に表示し、集約 JSON には `--repeat` で指定した初回計測の中央値を保存する。
+  追加試行の中央値は標準エラー出力に表示し、標準出力の集約 JSON には `--repeat` で指定した初回計測の中央値を載せる。
 
 | 領域 | 例外項目 | 下限 |
 |---|---|---|
@@ -166,6 +170,44 @@ main の `089672b` を取り込んだ作業コピーで、上記と同じ環境�
 | 修正後の `npm run bench:check`（2回目） | 12.464 | 12.703 | 0 | 0 |
 
 修正後の指定検証では pytest の対象62件が通過した。`npm run bench:check` はどちらも7領域の243項目を比較し、比較警告は0件だった。
+
+### 保存時の悪化判定と標準出力の復号エラー
+
+Ubuntu 24.04.3 LTS（WSL2、Linux x86_64）、Intel Core i7-14700KF、Python 3.12.3、Node.js 22.21.0、
+npm 10.9.4、uv 0.7.13、FFmpeg 6.1.1、NumPy 2.5.5、Pillow 13.0.0、OpenCV 5.1.0 で検証した。
+HEAD は `127133acdbf0` で、アプリによるコミット前の作業ツリーを用いた。
+
+```bash
+export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH"
+set -euo pipefail
+unset UV_PROJECT_ENVIRONMENT BENCH_QUICK
+export UV_OFFLINE=1
+~/.local/bin/uv run --link-mode=copy --with numpy --with pillow --with opencv-python-headless python -m pytest -q tests/test_perf_framework.py tests/test_perf_regression.py
+~/.local/bin/uv run --link-mode=copy --with numpy --with pillow --with opencv-python-headless npm run bench:check
+```
+
+悪化判定の再現には、短縮 baseline の 12.610 ms に対し、初回は 36.408 ms、追加試行では 12.800 ms を返す偽ベンチを使った。
+復号エラーの再現には、正しい JSON の次の行に不正な UTF-8 を出す偽ベンチを使った。
+
+| 検証 | 改善前 | 改善後 |
+|---|---|---|
+| `--baseline` と `--out` に同じパスを指定 | 36.408 ms を保存。追加5試行で悪化なし、終了コード0 | 36.408 ms を保存。初回値で悪化1件、終了コード1 |
+| 正しい JSON に続く不正 UTF-8 | トレースバック、終了コード1、出力ファイルなし | ベンチ名付き英語エラー、トレースバックなし、終了コード1、出力ファイルなし |
+| 対象 pytest | 62件通過、新規2件が再現した不具合で失敗 | 64件通過、終了コード0 |
+
+保存時の判定を初回集約値に合わせたことで、短縮確認の追加試行によって保存値の悪化が取り消されることを防げる。
+一時作業領域での `--record` でも、追加試行をせずに履歴へ 36.408 ms を保存し、悪化1件と終了コード1を返すことを確認した。
+保存指定のない短縮チェックでは、既存の追加5試行、終了コード、報告対象、標準出力の初回集約値を回帰テストで確認した。
+復号エラーを捕捉したことで、厳格な復号を維持しながら、終了時にどのベンチの出力が壊れたかを特定できる。
+
+修正後の独立した `npm run bench:check` は、既存の短縮 baseline（`455d6a7`）に対して7領域243項目を比較し、
+悪化0件、警告0件、終了コード0だった。`videoPlan_60s_20cues` は baseline の 12.762 ms に対し、
+初回の3試行の中央値が 13.304 ms で、追加試行は発生しなかった。これは判定とエラー処理の修正であり、
+ベンチ対象の実行速度は改善指標にしていない。baseline の更新と統合後の比較は担当 E で行う。
+
+保存時の判定には初回集約値のばらつきが残る。時間指標に悪化が出た場合は、同一環境で独立した計測を行って再現性を確認する。
+通常版の実測比較は短縮構成の退行確認を行う本作業の範囲外とした。合成データとモックを使った Linux 上の検証のため、
+Windows 実機での起動、OBS の配信・録画、Speech.cpp の実音声合成の動作・性能は未検証。
 
 ## 次回の定期最適化の進め方
 

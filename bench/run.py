@@ -151,6 +151,8 @@ def run_bench(path, quick):
         env.pop('BENCH_QUICK', None)
     try:
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
+    except UnicodeDecodeError:
+        sys.exit(f'{path.name}: could not decode benchmark output')
     except OSError as error:
         sys.exit(f'{path.name}: could not start benchmark: {error}')
     if result.returncode:
@@ -249,7 +251,7 @@ def main():
 
     if args.check:
         regressions, warnings = compare(saved['areas'], result['areas'])
-        if args.quick and saved.get('quick') is True:
+        if args.quick and saved.get('quick') is True and not (args.out or args.record):
             confirm_video_plan_regression(paths, regressions)
 
     print(json.dumps(result, ensure_ascii=False))

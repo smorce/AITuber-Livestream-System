@@ -267,6 +267,23 @@ def test_benchmark_errors_name_the_benchmark(fake_bench, source, message):
     assert not out.exists()
 
 
+def test_benchmark_output_decode_error(fake_bench, monkeypatch):
+    path, _ = fake_bench
+    monkeypatch.setenv('PYTHONUTF8', '1')
+    path.write_text(
+        'import sys\n'
+        'sys.stdout.buffer.write(b\'{"area":"fake","metrics":{"x_ms":1}}\\n\\xff\\n\')\n',
+        encoding='utf-8',
+    )
+    out = path.parent / 'out.json'
+    result = run_fake(path, '--repeat', '1', '--out', str(out))
+    assert result.returncode != 0
+    assert f'{path.name}: could not decode benchmark output' in result.stderr
+    assert 'Traceback' not in result.stderr
+    assert result.stdout == ''
+    assert not out.exists()
+
+
 @pytest.mark.parametrize(('quick', 'explicit'), [(False, False), (True, False), (False, True), (True, True)])
 def test_check_selects_baseline(fake_bench, monkeypatch, quick, explicit):
     path, _ = fake_bench
@@ -297,14 +314,7 @@ def test_check_selects_baseline(fake_bench, monkeypatch, quick, explicit):
     assert 'quick=' not in result.stderr
 
 
-@pytest.mark.parametrize(('quick', 'first', 'followup', 'count', 'runs', 'status'), [
-    (True, 36.408, 12.8, 100, 6, 0),
-    (True, 36.408, 20.0, 100, 6, 1),
-    (True, 36.408, 12.8, 200, 6, 1),
-    (True, 12.8, 36.408, 100, 1, 0),
-    (False, 36.408, 12.8, 100, 1, 1),
-])
-def test_check_confirms_short_video_plan_regression(tmp_path, quick, first, followup, count, runs, status):
+def write_fake_video_plan(tmp_path, quick, first, followup, count):
     key = 'videoPlan_60s_20cues'
     path = tmp_path / 'avatar_core.bench.cjs'
     marker = tmp_path / 'runs'
@@ -319,12 +329,34 @@ def test_check_confirms_short_video_plan_regression(tmp_path, quick, first, foll
     baseline = tmp_path / 'baseline.json'
     baseline.write_text(json.dumps({'areas': {'avatar-core': {key: 12.61, 'count': 100}}, 'quick': quick}),
                         encoding='utf-8')
+    return path, baseline, marker, key
+
+
+def test_check_compares_saved_short_video_plan_to_original_baseline(tmp_path):
+    path, baseline, marker, key = write_fake_video_plan(tmp_path, True, 36.408, 12.8, 100)
+    result = run_fake(path, '--quick', '--repeat', '1', '--check', '--baseline', str(baseline),
+                      '--out', str(baseline))
+
+    assert json.loads(baseline.read_text(encoding='utf-8'))['areas']['avatar-core'][key] == 36.408
+    assert result.returncode == 1, result.stderr
+    assert f'悪化: avatar-core.{key} 12.61 -> 36.408' in result.stdout
+    assert marker.read_text(encoding='utf-8').splitlines() == ['run']
+
+
+@pytest.mark.parametrize(('quick', 'first', 'followup', 'count', 'runs', 'status'), [
+    (True, 36.408, 12.8, 100, 6, 0),
+    (True, 36.408, 20.0, 100, 6, 1),
+    (True, 36.408, 12.8, 200, 6, 1),
+    (True, 12.8, 36.408, 100, 1, 0),
+    (False, 36.408, 12.8, 100, 1, 1),
+])
+def test_check_confirms_short_video_plan_regression(tmp_path, quick, first, followup, count, runs, status):
+    path, baseline, marker, key = write_fake_video_plan(tmp_path, quick, first, followup, count)
     args = ['--quick'] if quick else []
-    result = run_fake(path, '--repeat', '1', '--check', '--baseline', str(baseline),
-                      '--out', str(baseline), *args)
+    result = run_fake(path, '--repeat', '1', '--check', '--baseline', str(baseline), *args)
 
     assert result.returncode == status, result.stderr
     assert len(marker.read_text(encoding='utf-8').splitlines()) == runs
     assert (f'悪化: avatar-core.{key}' in result.stdout) is (status == 1 and count == 100)
     assert ('悪化: avatar-core.count' in result.stdout) is (count == 200)
-    assert json.loads(baseline.read_text(encoding='utf-8'))['areas']['avatar-core'][key] == first
+    assert json.loads(result.stdout.splitlines()[0])['areas']['avatar-core'][key] == first
