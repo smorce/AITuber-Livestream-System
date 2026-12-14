@@ -66,8 +66,25 @@ def _encode(frames, out, fps):
     h, w = frames[0].shape[:2]
     command = ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}', '-r', str(fps), '-i', '-',
                '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-g', str(fps), '-movflags', '+faststart', str(out)]
-    raw = b''.join(memoryview(np.ascontiguousarray(frame)) for frame in frames)
-    subprocess.run(command, input=raw, check=True)
+    # 全コマを 1 本に連結せず、1 コマずつ書く（ffmpeg が先に終わったら書くのをやめて終了コードを見る）。
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as proc:
+        try:
+            try:
+                for frame in frames:
+                    proc.stdin.write(memoryview(np.ascontiguousarray(frame)))
+            except BrokenPipeError:
+                pass
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            returncode = proc.wait()
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                proc.wait()
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, command)
 
 
 def _convert_one(source, out, size, fps, threshold):
