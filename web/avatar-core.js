@@ -169,27 +169,45 @@
    // 旧平均と同じく +0 から始め、チャンネルごとの加算直後に丸める。
    return Math.fround(Math.fround(0+left/2)+right/2);
  }
+ // コマごとの二乗和（先頭から順に足す）。小さな関数に分け、mouthTrack 本体が最適化される前でも
+ // サンプルごとの途中の数値をヒープに作らないようにする（60秒で数十 MB の短命な割り当てと GC を避ける）。
+ function monoEnergy(data,start,end){
+   let sum=0;
+   for(let j=start;j<end;j++)sum+=data[j]*data[j];
+   return sum;
+ }
+ function stereoEnergy(left,right,start,end){
+   let sum=0;
+   for(let j=start;j<end;j++){
+     const sample=stereoSample(left[j],right[j]);
+     sum+=sample*sample;
+   }
+   return sum;
+ }
+ function mixedEnergy(mixed,start,end){
+   let sum=0;
+   for(let j=start;j<end;j++){
+     const sample=mixed(j);
+     sum+=sample*sample;
+   }
+   return sum;
+ }
  function mouthTrack(channels,sampleRate,threshold=THRESHOLDS.half){
    const channel=channels[0],length=channel?.length||0,db=[];
    const right=channels.length===2&&channel instanceof Float32Array&&channels[1] instanceof Float32Array?channels[1]:null;
-   let mono=channel;
    // RMS は二乗し、母音判定は +0 から加算するので、入力の -0 が残っても結果は同じ。
-   if(!right&&(channels.length!==1||!(channel instanceof Float32Array))){
-     mono=new Float32Array(length);
-     for(const data of channels)for(let i=0;i<length;i++)mono[i]+=data[i]/channels.length;
-   }
+   const mono=!right&&channels.length===1&&channel instanceof Float32Array?channel:null;
+   // それ以外（3チャンネル以上・通常の配列など）は、旧平均と同じく +0 から各チャンネルを足すたびに Float32 に丸めた値を
+   // その場で求め、入力長の平均用配列を作らない。
+   const mixed=mono||right?null:j=>{
+     let sample=0;
+     for(let c=0;c<channels.length;c++)sample=Math.fround(sample+channels[c][j]/channels.length);
+     return sample;
+   };
    const frame=sampleRate/SHAPE_RATE,span=Math.round(sampleRate*.04);
    for(let i=0;i*frame<length;i++){
      const start=Math.round(i*frame),end=Math.min(length,Math.round((i+1)*frame));
-     let sum=0;
-     if(right){
-       for(let j=start;j<end;j++){
-         const sample=stereoSample(channel[j],right[j]);
-         sum+=sample*sample;
-       }
-     }else{
-       for(let j=start;j<end;j++)sum+=mono[j]*mono[j];
-     }
+     const sum=right?stereoEnergy(channel,right,start,end):mono?monoEnergy(mono,start,end):mixedEnergy(mixed,start,end);
      db.push(end>start&&sum>0?10*Math.log10(sum/(end-start)):-Infinity);
    }
    // 開いたコマの母音は、コマの真ん中 40ms で判定する。
@@ -197,14 +215,15 @@
    const shapes=mouthOpenings(db,threshold).map((state,i)=>{
      if(state!=='open')return state;
      const start=Math.max(0,Math.round((i+.5)*frame-span/2)),end=Math.min(length,start+span);
-     if(!right){
+     if(mono){
        const segment=mono.subarray(start,end);
        return segment.length>=span/2?vowelOf(segment,sampleRate):'closed';
      }
      const size=end-start;
      if(size<span/2)return 'closed';
      mixedWindow??=new Float32Array(Math.min(length,span));
-     for(let j=0;j<size;j++)mixedWindow[j]=stereoSample(channel[start+j],right[start+j]);
+     if(right)for(let j=0;j<size;j++)mixedWindow[j]=stereoSample(channel[start+j],right[start+j]);
+     else for(let j=0;j<size;j++)mixedWindow[j]=mixed(start+j);
      return vowelOf(size===mixedWindow.length?mixedWindow:mixedWindow.subarray(0,size),sampleRate);
    });
    // 同じ母音を発している間も、声の強弱であごの開きが変わる。安定した長音には周期運動を足さない。

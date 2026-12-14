@@ -151,3 +151,55 @@ test('mouthTrack のステレオ出力は旧平均をモノラルに与えた出
     }
   }
 });
+
+// 第5便D：Float32Array の1・2チャンネル以外（3チャンネル以上・通常の配列）も、入力長の平均用配列を作らずに同じ出力を返す。
+// 期待値は旧平均（+0 から各チャンネルを足すたびに Float32 に丸める）をモノラル経路に渡した出力と、改修前の実装で記録したハッシュ。
+function trackHash(track){
+  const bits=new BigUint64Array(Float64Array.from(track.openings).buffer);
+  return sha256(track.shapes.join(',')+'|'+Array.from(bits,String).join(','));
+}
+test('mouthTrack の汎用平均経路は 48k/44.1k・端数長・3チャンネル・配列入力で旧平均とビット一致する',()=>{
+  // 改修前（4b9ebf7）の実装で記録した、各入力の出力ハッシュ。
+  const recorded={
+    '48000/7.3/mono':'89244d7b5b4c09ec44f5f7c0acef6ff6b5b87def8300def5c532d072d56fbc47',
+    '48000/7.3/stereo':'9ce5fd1a4b533876a1849ee944ecaeb316cff56be03614bbd8b7b338b35569fc',
+    '48000/7.3/3ch':'c6a1962e184446cf0eb4c8e48c4a2f82240344507befbce074a0e4861567994b',
+    '48000/7.3/array-stereo':'9ce5fd1a4b533876a1849ee944ecaeb316cff56be03614bbd8b7b338b35569fc',
+    '44100/5.017/mono':'a40a7529fa65fd9f3a898aa4bf36c873e2e76440a70c52c9fc8c6df3d39bf44f',
+    '44100/5.017/stereo':'af10cc4f9d0eff7ff019f45c3bdb1c205f4e5763c816514187038550a0bc7e6b',
+    '44100/5.017/3ch':'7cba936246d21d9411d916fbb0a1bad74ec816ec7b4ee93c08d09b26c79a2550',
+    '44100/5.017/array-stereo':'af10cc4f9d0eff7ff019f45c3bdb1c205f4e5763c816514187038550a0bc7e6b',
+  };
+  const seen={};
+  for(const [rate,seconds] of [[48000,7.3],[44100,5.017]]){
+    const [left,right]=bench.speechChannels(rate,seconds,2,523);
+    const special=left.slice();
+    special.set([-0,NaN,0],0);
+    special.fill(-0,rate,rate+Math.round(rate/24));
+    const cases={
+      mono:[left],
+      stereo:[left,right],
+      '3ch':[left,right,special],
+      'array-stereo':[Array.from(left),Array.from(right)],
+    };
+    const extra={
+      'array-mono':[Array.from(special)],
+      'mixed-types':[left,Array.from(right)],
+      '4ch-short':[left,right,special,right.subarray(0,right.length-17)],
+      '3ch-empty':[new Float32Array(0),right,left],
+    };
+    for(const [name,channels] of [...Object.entries(cases),...Object.entries(extra)]){
+      for(const threshold of [undefined,-50]){
+        const mixed=channels.length===1&&channels[0] instanceof Float32Array?channels[0]:legacyStereoMix(channels);
+        const expected=core.mouthTrack([mixed],rate,threshold),actual=core.mouthTrack(channels,rate,threshold);
+        const label=`${rate}/${seconds}/${name} (threshold ${threshold})`;
+        assert.equal(actual.shapes.length,Math.ceil(channels[0].length*24/rate),label);
+        assert.deepEqual(actual.shapes,expected.shapes,`${label}: shapes`);
+        actual.openings.forEach((value,i)=>assert.ok(Object.is(value,expected.openings[i]),`${label}: openings[${i}]`));
+        if(threshold===undefined&&name in cases)seen[`${rate}/${seconds}/${name}`]=trackHash(actual);
+      }
+    }
+  }
+  if(process.env.PRINT_TRACK_HASH)console.log(JSON.stringify(seen,null,2));
+  assert.deepEqual(seen,recorded);
+});
