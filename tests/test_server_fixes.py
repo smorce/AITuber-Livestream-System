@@ -396,6 +396,150 @@ def test_new_delivery_waits_for_clear_snapshot(monkeypatch):
     asyncio.run(run())
 
 
+def test_claim_waits_for_clear_and_synchronizes_new_owner(monkeypatch):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        cleaned = []
+        monkeypatch.setattr(hub.video_runtime, 'cleanup', cleaned.append)
+        old, _ = await _connect()
+        new, _ = await _connect()
+        chat, _ = await _connect({'role': 'chat'})
+        assert (old.sent[0]['generation'], old.sent[0]['owner']) == (0, True)
+        assert (new.sent[0]['generation'], new.sent[0]['owner']) == (0, False)
+        old.inbox.put_nowait({'type': 'ready', 'ready': True})
+        await _flush(old)
+
+        clear_entered, clear_release = _pause_send(monkeypatch, old, lambda e: e['type'] == 'clear')
+        snapshot_entered, snapshot_release = _pause_send(
+            monkeypatch, chat, lambda e: e['type'] == 'speech_snapshot' and e['generation'] == 1)
+        role_entered, role_release = _pause_send(monkeypatch, new, lambda e: e['type'] == 'role')
+        claim_received = asyncio.Event()
+        receive = new.receive_json
+
+        async def receive_json():
+            event = await receive()
+            if event['type'] == 'claim':
+                claim_received.set()
+            return event
+
+        monkeypatch.setattr(new, 'receive_json', receive_json)
+        await _flush(new)
+        clearing = asyncio.create_task(server.clear())
+        try:
+            await asyncio.wait_for(clear_entered.wait(), 5)
+            new.inbox.put_nowait({'type': 'claim'})
+            await asyncio.wait_for(claim_received.wait(), 5)
+            assert hub.owner is old
+            assert not role_entered.is_set()
+            assert [e['type'] for e in new.sent] == ['hello', 'pong']
+
+            clear_release.set()
+            await asyncio.wait_for(snapshot_entered.wait(), 5)
+            assert hub.owner is old
+            assert not role_entered.is_set()
+            assert [e['type'] for e in new.sent] == ['hello', 'pong']
+            assert (await _sent(old, 'clear'))['generation'] == 1
+            _pending_video(hub, 'new')
+            hub.gestures['new'] = []
+            snapshot_release.set()
+            await asyncio.wait_for(role_entered.wait(), 5)
+            assert chat.sent[-1]['type'] == 'speech_snapshot'
+            assert chat.sent[-1]['generation'] == 1 and chat.sent[-1]['states'] == []
+            assert old.sent[-1] == {'type': 'role', 'owner': False}
+            assert new.sent[-1] == {'type': 'clear', 'generation': 1}
+            assert not hub.ready and hub.current is None
+        finally:
+            clear_release.set()
+            snapshot_release.set()
+            role_release.set()
+        assert await clearing == {'generation': 1}
+        assert await _sent(new, 'role') == {'type': 'role', 'owner': True}
+        await hub.dispatch()
+        assert hub.owner is new and not hub.ready and hub.current is None
+        assert [e['type'] for e in new.sent] == ['hello', 'pong', 'clear', 'role']
+
+        new.inbox.put_nowait({'type': 'ready', 'ready': True})
+        utterance = await _sent(new, 'utterance')
+        assert (utterance['id'], utterance['generation']) == ('new', 1)
+        _assert_active_video(hub, 'new', 'preparing_playback')
+        new.inbox.put_nowait({'type': 'ended', 'id': 'new', 'generation': 1})
+        await _flush(new)
+        assert hub.current is None and cleaned == ['new']
+        assert not (hub.audio or hub.video or hub.gestures or hub.reserved)
+        assert _chat_rows(chat) == {'new': 'completed'}
+
+    asyncio.run(run())
+
+
+def test_claim_reuses_the_generation_already_sent_to_each_tv(monkeypatch):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        first, _ = await _connect()
+        await server.clear()
+        second, _ = await _connect()
+        chat, _ = await _connect({'role': 'chat'})
+
+        chat.inbox.put_nowait({'type': 'claim'})
+        assert (await _sent(chat, 'claim_denied'))['message'] == 'Preview cannot play audio'
+
+        for ws, previous in ((second, first), (first, second)):
+            ws.inbox.put_nowait({'type': 'claim'})
+            assert await _sent(ws, 'role') == {'type': 'role', 'owner': True}
+            assert hub.owner is ws
+            assert await _sent(previous, 'role') == {'type': 'role', 'owner': False}
+        first.inbox.put_nowait({'type': 'ready', 'ready': True})
+        await _flush(first)
+        first.inbox.put_nowait({'type': 'claim'})
+        assert await _sent(first, 'role') == {'type': 'role', 'owner': True}
+        assert hub.owner is first and hub.ready
+        assert [e['generation'] for e in first.sent if e['type'] == 'clear'] == [1]
+        assert all(e['type'] != 'clear' for e in second.sent)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('failed_send', ['demotion', 'clear', 'approval'])
+def test_claim_send_failure_leaves_delivery_recoverable(monkeypatch, failed_send):
+    async def run():
+        hub = _new_race_hub(monkeypatch)
+        old, _ = await _connect()
+        new, new_task = await _connect()
+        await server.clear()
+        old.inbox.put_nowait({'type': 'ready', 'ready': True})
+        await _flush(old)
+        _pending_video(hub, 'new')
+        ws = old if failed_send == 'demotion' else new
+        send = ws.send_json
+        kind = 'clear' if failed_send == 'clear' else 'role'
+
+        async def send_json(event):
+            if event['type'] == kind:
+                raise OSError('WebSocket send failed')
+            await send(event)
+
+        monkeypatch.setattr(ws, 'send_json', send_json)
+        new.inbox.put_nowait({'type': 'claim'})
+        if failed_send == 'demotion':
+            assert await _sent(new, 'role') == {'type': 'role', 'owner': True}
+            assert new.sent[-2] == {'type': 'clear', 'generation': 1}
+            target = new
+        else:
+            await asyncio.wait_for(new_task, 5)
+            assert hub.owner is None
+            assert all(e['type'] != 'role' for e in new.sent)
+            assert [e['generation'] for e in new.sent if e['type'] == 'clear'] == (
+                [1] if failed_send == 'approval' else [])
+            target, _ = await _connect()
+
+        assert hub.owner is target and not hub.ready and hub.current is None
+        assert not hub.delivery_lock.locked()
+        target.inbox.put_nowait({'type': 'ready', 'ready': True})
+        utterance = await _sent(target, 'utterance')
+        assert (utterance['id'], utterance['generation']) == ('new', 1)
+
+    asyncio.run(run())
+
+
 def test_clear_waits_for_utterance_already_in_send(monkeypatch):
     async def run():
         hub = _new_race_hub(monkeypatch)

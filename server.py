@@ -356,6 +356,7 @@ class Hub:
         self.reserved = set()
         self.speech_states = {}
         self.monitors = set()
+        self.tv_generations = {}
         self.delivery_lock = asyncio.Lock()
         self.llm_lock = asyncio.Lock()
         self.llm_task = None
@@ -388,6 +389,11 @@ class Hub:
 
     def tv_status(self):
         return {'connected': self.owner is not None, 'ready': self.ready}
+
+    async def send_tv_clear(self, ws):
+        generation = self.generation
+        await ws.send_json({'type': 'clear', 'generation': generation})
+        self.tv_generations[ws] = generation
 
     def is_current(self, owner, ident, generation):
         return self.owner is owner and self.current == ident and self.generation == generation
@@ -734,7 +740,7 @@ async def clear():
             synth_task.cancel()
         if owner:
             try:
-                await owner.send_json({'type': 'clear', 'generation': generation})
+                await hub.send_tv_clear(owner)
             except (OSError, RuntimeError, WebSocketDisconnect):
                 if hub.owner is owner:
                     hub.owner = None
@@ -783,6 +789,8 @@ async def websocket(ws: WebSocket):
                 await ws.send_json({'type':'speech_snapshot', 'generation':hub.generation,
                                     'states':list(hub.speech_states.values()), 'tv':hub.tv_status()})
                 hub.monitors.add(ws)
+            else:
+                hub.tv_generations[ws] = hub.generation
         if owner:
             await hub.notify({'type':'tv_status', **hub.tv_status()})
         while True:
@@ -793,21 +801,35 @@ async def websocket(ws: WebSocket):
             if event.get('type') == 'claim':
                 if monitor or ws.query_params.get('preview') == '1':
                     await ws.send_json({'type': 'claim_denied', 'message': 'Preview cannot play audio'})
-                elif hub.owner is ws:
-                    await ws.send_json({'type': 'role', 'owner': True})
-                    await hub.notify({'type':'tv_status', **hub.tv_status()})
-                elif hub.current is not None:
-                    await ws.send_json({'type': 'claim_denied', 'message': 'Another TV is playing speech'})
-                else:
-                    previous = hub.owner
-                    hub.owner = ws
-                    hub.ready = False
-                    if previous:
+                    continue
+                claim_failed = False
+                async with hub.delivery_lock:
+                    if hub.owner is ws:
+                        await ws.send_json({'type': 'role', 'owner': True})
+                    elif hub.current is not None:
+                        await ws.send_json({'type': 'claim_denied', 'message': 'Another TV is playing speech'})
+                        continue
+                    else:
+                        previous, hub.owner = hub.owner, None
+                        hub.ready = False
+                        if previous:
+                            try:
+                                await previous.send_json({'type': 'role', 'owner': False})
+                            except (OSError, RuntimeError, WebSocketDisconnect):
+                                pass
                         try:
-                            await previous.send_json({'type': 'role', 'owner': False})
-                        except (WebSocketDisconnect, RuntimeError):
-                            pass
-                    await ws.send_json({'type': 'role', 'owner': True})
+                            # TV が世代を更新する clear を、再生権の承認より先に届ける。
+                            if hub.tv_generations[ws] != hub.generation:
+                                await hub.send_tv_clear(ws)
+                            await ws.send_json({'type': 'role', 'owner': True})
+                        except (OSError, RuntimeError, WebSocketDisconnect):
+                            claim_failed = True
+                        else:
+                            hub.owner = ws
+                            continue
+                await hub.notify({'type':'tv_status', **hub.tv_status()})
+                if claim_failed:
+                    break
                 continue
             if hub.owner is not ws:
                 continue
@@ -835,14 +857,19 @@ async def websocket(ws: WebSocket):
         pass
     finally:
         hub.monitors.discard(ws)
-        if hub.owner is ws:
-            hub.owner = None
-            hub.ready = False
-            # 所有権と発話を同時に切り離し、次の接続に古い発話を引き継がせない。
-            ident, generation = hub.current, hub.generation
+        async with hub.delivery_lock:
+            hub.tv_generations.pop(ws, None)
+            was_owner = hub.owner is ws
+            if was_owner:
+                hub.owner = None
+                hub.ready = False
+                # 所有権と発話を同時に切り離し、次の接続に古い発話を引き継がせない。
+                ident, generation = hub.current, hub.generation
+                video = hub.release_current(ident) if ident else None
+        if was_owner:
+            if video:
+                await asyncio.to_thread(hub.video_runtime.cleanup, ident)
             if ident:
-                if hub.release_current(ident):
-                    await asyncio.to_thread(hub.video_runtime.cleanup, ident)
                 await hub.set_speech_status(ident, 'failed', generation, message='TV disconnected; active speech cancelled')
             await hub.notify({'type':'tv_status', **hub.tv_status()})
 
