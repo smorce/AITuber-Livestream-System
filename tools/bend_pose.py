@@ -8,15 +8,18 @@ import numpy as np
 
 def box_blur(values, radius):
     """縦横に幅 2*radius+1 の平均をとる。"""
-    out = values.astype(np.float64)
+    out = np.asarray(values, dtype=np.float64)
+    width = 2 * radius + 1
     for axis in (0, 1):
-        pad = [(0, 0), (0, 0)]
+        pad = [(0, 0)] * out.ndim
         pad[axis] = (radius + 1, radius)
-        csum = np.cumsum(np.pad(out, pad, mode='edge'), axis=axis)
+        csum = np.pad(out, pad, mode='edge')
+        np.cumsum(csum, axis=axis, out=csum)
         n = out.shape[axis]
-        upper = np.take(csum, np.arange(2 * radius + 1, n + 2 * radius + 1), axis=axis)
-        lower = np.take(csum, np.arange(0, n), axis=axis)
-        out = (upper - lower) / (2 * radius + 1)
+        if axis == 0:
+            out = (csum[width:n + width] - csum[:n]) / width
+        else:
+            out = (csum[:, width:n + width] - csum[:, :n]) / width
     return out
 
 
@@ -31,6 +34,18 @@ def shrink(mask, radius):
 def reach(seed, allowed):
     """allowed の中で seed からつながっている部分。"""
     seed = seed & allowed
+    if seed.dtype == allowed.dtype == bool:
+        if not seed.any():
+            return seed
+        try:
+            import cv2
+        except ImportError:
+            pass
+        else:
+            count, labels = cv2.connectedComponents(allowed.view(np.uint8), connectivity=8)
+            hits = np.zeros(count, dtype=bool)
+            hits[labels[seed]] = True
+            return hits[labels]
     while True:
         more = grow(seed, 1) & allowed
         if (more == seed).all():
@@ -50,7 +65,7 @@ def arm_mask(frame, image, threshold=38, radius=6):
     描き直しでずれた髪や服の線は細いので、いったん radius だけ削ってから戻して取り除く（腕の本体）。
     肌の上に重なった手は輪郭の線しか変わらないので、腕の本体につながった線を閉じて中を埋めて加える。
     """
-    changed = np.abs(image.astype(np.float64) - frame).sum(axis=2) > threshold
+    changed = np.abs(image.astype(np.float64, copy=False) - frame).sum(axis=2) > threshold
     solid = grow(shrink(changed, radius), radius)
     if not solid.any():
         return solid.astype(np.float64)
@@ -80,8 +95,8 @@ def sample(image, xs, ys):
     h, w = image.shape[:2]
     xs = np.clip(xs, 0, w - 1)
     ys = np.clip(ys, 0, h - 1)
-    x0 = np.minimum(np.floor(xs).astype(int), w - 2)
-    y0 = np.minimum(np.floor(ys).astype(int), h - 2)
+    x0 = np.minimum(xs.astype(int), w - 2)
+    y0 = np.minimum(ys.astype(int), h - 2)
     fx = (xs - x0)[..., None]
     fy = (ys - y0)[..., None]
     top = image[y0, x0] * (1 - fx) + image[y0, x0 + 1] * fx
@@ -101,6 +116,7 @@ def bend(image, mask, pivot, tip, angle, shift=(0, 0), margin=None):
     # 出力の各点が、元の絵のどこから来たかを逆にたどる（重みは小さい動きなら出力側で近似できる）
     theta = -np.radians(angle) * weight
     dx, dy = xs - pivot[0], ys - pivot[1]
-    src_x = pivot[0] + dx * np.cos(theta) - dy * np.sin(theta) - shift[0] * weight
-    src_y = pivot[1] + dx * np.sin(theta) + dy * np.cos(theta) - shift[1] * weight
-    return sample(image.astype(np.float64), src_x, src_y)
+    cos, sin = np.cos(theta), np.sin(theta)
+    src_x = pivot[0] + dx * cos - dy * sin - shift[0] * weight
+    src_y = pivot[1] + dx * sin + dy * cos - shift[1] * weight
+    return sample(image.astype(np.float64, copy=False), src_x, src_y)

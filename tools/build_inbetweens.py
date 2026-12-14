@@ -52,16 +52,22 @@ def trim(from_start, to_end, threshold):
 
 
 def _read(path, size):
-    image = Image.open(path).convert('RGB')
     small = min(size, MEASURE)
-    return np.asarray(image.resize((size, size), Image.LANCZOS)), np.asarray(image.convert('L').resize((small, small)), np.float32)
+    with Image.open(path) as source:
+        image = source if source.mode == 'RGB' else source.convert('RGB')
+        rgb = image if image.size == (size, size) else image.resize((size, size), Image.LANCZOS)
+        gray = image.convert('L')
+        if gray.size != (small, small):
+            gray = gray.resize((small, small))
+        return np.asarray(rgb), np.asarray(gray, np.float32)
 
 
 def _encode(frames, out, fps):
     h, w = frames[0].shape[:2]
     command = ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}', '-r', str(fps), '-i', '-',
                '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-g', str(fps), '-movflags', '+faststart', str(out)]
-    subprocess.run(command, input=b''.join(f.tobytes() for f in frames), check=True)
+    raw = b''.join(memoryview(np.ascontiguousarray(frame)) for frame in frames)
+    subprocess.run(command, input=raw, check=True)
 
 
 def _convert_one(source, out, size, fps, threshold):
@@ -71,7 +77,9 @@ def _convert_one(source, out, size, fps, threshold):
     from_start = [float(np.abs(g - gray[0]).mean()) for g in gray]
     to_end = [float(np.abs(g - gray[-1]).mean()) for g in gray]
     kept = trim(from_start, to_end, threshold)
-    _encode([read[i][0] for i in kept], out, fps)
+    frames = [read[i][0] for i in kept]
+    del read, gray
+    _encode(frames, out, fps)
     return out, len(files), len(kept)
 
 

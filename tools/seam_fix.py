@@ -6,7 +6,7 @@
 """
 import numpy as np
 
-from tools.bend_pose import box_blur, grow, sample
+from tools.bend_pose import box_blur, sample
 from tools.transition_qa import measured_steps
 
 
@@ -15,12 +15,12 @@ def spread(values, known, allowed, reach):
     values = np.where(known[..., None], values, 0.0)
     distance = np.where(known, 0.0, np.inf)
     for step in range(1, reach + 1):
-        ring = grow(known, 1) & ~known & allowed
+        weight = box_blur(known, 1)
+        ring = (weight > 1e-6) & ~known & allowed
         if not ring.any():
             break
-        weight = box_blur(known.astype(np.float64), 1)[..., None]
-        around = np.stack([box_blur(values[..., k], 1) for k in range(values.shape[2])], axis=2)
-        values = np.where(ring[..., None], around / np.maximum(weight, 1e-9), values)
+        around = box_blur(values, 1)
+        values[ring] = around[ring] / np.maximum(weight[ring, None], 1e-9)
         distance[ring] = step
         known = known | ring
     return values, distance
@@ -37,6 +37,9 @@ def snap_steps(original, composite, mask, reach=12, smooth=3):
     along = np.stack([box_blur(dx * weight, smooth) / cover, box_blur(dy * weight, smooth) / cover], axis=2)
     field, distance = spread(along, found, mask > 0.5, reach)
     strength = np.clip(1 - distance / reach, 0, 1)
-    ys, xs = np.mgrid[:composite.shape[0], :composite.shape[1]].astype(np.float64)
-    moved = sample(composite, xs - field[..., 0] * strength, ys - field[..., 1] * strength)
-    return np.where((strength > 0)[..., None], moved, composite)
+    ys, xs = np.nonzero(strength > 0)
+    weight = strength[ys, xs]
+    moved = sample(composite, xs - field[ys, xs, 0] * weight, ys - field[ys, xs, 1] * weight)
+    result = composite.copy()
+    result[ys, xs] = moved
+    return result
