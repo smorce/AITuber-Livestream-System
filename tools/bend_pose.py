@@ -42,6 +42,8 @@ def reach(seed, allowed):
         except ImportError:
             pass
         else:
+            if allowed.shape != seed.shape:
+                allowed = np.broadcast_to(allowed, seed.shape)
             count, labels = cv2.connectedComponents(allowed.view(np.uint8), connectivity=8)
             hits = np.zeros(count, dtype=bool)
             hits[labels[seed]] = True
