@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,openingAt,mouthMixAt,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,openingAt,mouthMixAt,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
 
  function loadImage(url){
@@ -212,14 +212,23 @@
      if(element.paused)element.play().catch(()=>{});
    }
    // シーク中も、最後に描けた素の映像とその口座標を使って、音声側の口だけ描き直す。
-   const {canvas}=character,ctx=canvas.getContext('2d');
+   const {canvas}=character,ctx=canvas.getContext('2d'),stuckClip=video.frameClip,stuckAt=video.frameTime;
+   let drawn=false;
    if(element.readyState>=2&&!element.seeking){
      if(video.frameElement!==element||video.frameTime!==element.currentTime){
+       drawn=true;
        video.bodyFrame??=blank(character);
        video.bodyFrame.getContext('2d').drawImage(element,0,0,canvas.width,canvas.height);
        video.framePose=mouthPoseAt(clip,element.currentTime);
        video.frameElement=element;video.frameTime=element.currentTime;video.frameClip=clip;
      }
+   }
+   // 体の映像が止まっていたら、どこで何秒止まったかを残す（再現しにくい止まりを調べるため）。
+   video.stall=videoStall(video.stall,{now:performance.now()/1000,drawn,playing:!!state.plan&&!state.hold});
+   if(video.stall.ended&&stuckClip){
+     const record={seconds:+video.stall.ended.toFixed(3),file:stuckClip.file,stuckAt:+stuckAt.toFixed(3),next:clip.file,planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3),at:new Date().toISOString()};
+     video.stalls=[...(video.stalls??[]),record].slice(-VIDEO_STALL_LOG);
+     console.warn('アバターの体の映像が止まりました',record);
    }
    if(!video.bodyFrame)return renderStill(character,{...state,pose:'neutral',eyes:'open'});
    ctx.setTransform(1,0,0,1,0,0);
@@ -284,7 +293,7 @@
    ctx.drawImage(scratch,0,0,size,size,x,y,size,size);
  }
  // 流している動画が予定からこれ以上ずれたら、その位置へ飛ぶ（秒）。それより小さいずれは、速さを最大 VIDEO_CATCH の割合だけ変えて追いつく。
- const VIDEO_SEEK=.5,VIDEO_CATCH=.25;
+ const VIDEO_SEEK=.5,VIDEO_CATCH=.25,VIDEO_STALL_LOG=20;
  function render(character,state){
    return character.video?renderVideo(character,state):renderStill(character,state);
  }
