@@ -156,3 +156,51 @@ node --test tests/avatar-core-perf.test.cjs
 - 計測は WSL2 上の node v22.21.0 のみ。OBS のブラウザソース（CEF の Chromium と V8 の版が違う）や Windows の Chrome での時間・ヒープは未計測。特に WeakMap・Float64Array の速さは V8 の版で変わりうる。
 - Speech.cpp・SoulX の実際の音声（24kHz/48kHz）での mouthTrack の時間は未計測（合成音声のみ）。出力のビット一致は合成音声と実データの動画グラフで確認した。
 - OBS での 96fps 描画中のフレーム時間（mouthState・mouthPoseAt・videoAt を含む1コマの処理時間）への効果は未確認。いずれも 1 回 0.03 µs 程度で、描画全体に対しては小さい。
+
+## 第2便
+
+### 環境と計測コマンド
+
+WSL2（Linux 6.18.58.1-microsoft-standard-WSL2、x86_64）、Intel Core i7-14700KF（28 論理コア）、Node.js v22.21.0。比較元は B 取り込み直後の `d2cbd26`。変更前に作業コピーで短縮ベンチを1回実行し、変更後に同じ短縮ベンチを実行した。旧版のファイルを取り出して残り2組を実行し、組ごとに実行順を入れ替えた。
+
+```sh
+# 改善前の作業コピー、改善後の作業コピーで実行
+BENCH_QUICK=1 node bench/avatar_core.bench.cjs
+# 改善前の追加計測
+git show d2cbd26:web/avatar-core.js > /tmp/avatar-core-second-before.js
+AVATAR_CORE=/tmp/avatar-core-second-before.js BENCH_QUICK=1 node bench/avatar_core.bench.cjs
+```
+
+### 改善前・改善後
+
+短縮ベンチの対象指標とステレオの比較値。各列は3回実行した中央値（各実行は原則5試行の中央値、`videoPlan_60s_20cues` は3試行）。
+
+| 指標 | 単位 | 改善前 | 改善後 | 時間の増減 |
+|---|---|---:|---:|---:|
+| mouthTrack_24k_10s_mono | ms | 2.865 | 1.646 | −42.5% |
+| mouthTrack_48k_10s_mono | ms | 3.371 | 1.534 | −54.5% |
+| mouthTrack_24k_10s_stereo | ms | 2.648 | 2.834 | +7.0% |
+| mouthTrack_48k_10s_stereo | ms | 3.580 | 3.669 | +2.5% |
+| videoPlan_60s_1cues | ms | 2.636 | 2.460 | −6.7% |
+| videoPlan_60s_5cues | ms | 6.704 | 6.853 | +2.2% |
+| videoPlan_60s_20cues | ms | 24.096 | 12.740 | −47.1% |
+| videoSpeech_60s_1cues | ms | 2.886 | 2.460 | −14.8% |
+| videoSpeech_60s_5cues | ms | 2.686 | 3.935 | +46.5% |
+
+### 効果
+
+- `videoChain` はキーフレーム番号とミリ秒の整数からキーを作り、挿入順を保つ `Map` で状態を管理する。通常の係数は 1,000,000、候補時刻の範囲が広い場合は係数も広げる。`Math.round(t*1000)` は 1.0005 秒で `toFixed(3)` と異なったため、`Math.round(Number(t.toFixed(3))*1000)` を採用した。負の側を1ずらして `"-0.000"` の区別を保ち、整数精度を保てない範囲では旧表記から時刻番号を割り当てる。
+- `mouthTrack` はモノラルの Float32Array を直接読む。平均経路では −0 が +0 になるが、RMS ではサンプルを二乗し、母音判定の間引きでは +0 から加算するため、−0 と NaN を含むケースでも出力はビット一致した。10 秒入力で 24 kHz は 960,000 バイト、48 kHz は 1,920,000 バイトの一時配列を省く。
+- 身ぶり20件の `videoPlan` の改善後は 12.112、12.740、44.750 ms とばらついた。身ぶり5件の `videoSpeech` を同じグラフと `cuesFor(5,60)` で単独計測すると、10回のウォームアップ後の25試行の中央値は、3プロセスで改善前 2.337 / 2.321 / 2.431 ms、改善後 2.132 / 1.987 / 2.307 ms だった。短縮ベンチでの増加はこの条件では再現しなかった。
+
+### 退行チェック
+
+- `tests/avatar-core-perf2.test.cjs` で B 取り込み直後の文字列キー版と、各タグ後の状態の列挙順・値および最終予定を比較した。実素材、丸め境界のあるアンカー、1,000 秒超の発話で一致し、実素材の最終予定は既存ゴールデンにも一致した。
+- ミリ秒境界、±0、微小な負の値、1,000 秒以上、安全整数の範囲外で、旧キーとの同値関係を比較した。モノラルは −0 と NaN を含む合成音声、短い入力、空入力を旧平均経路と比較し、口の形と開きを `Object.is` で確認した。
+- `node --test tests/*.test.cjs` は既存のゴールデンテストを含めて成功。短縮ベンチの最終行は `area` と `metrics` を含む JSON として検証した。
+
+### 残存課題と未検証の事項
+
+- `videoChain` の丸めには引き続き `toFixed(3)` が必要。短縮ベンチで観測した身ぶり5件の `videoSpeech` の増加要因は未特定。
+- ステレオなど複数チャンネルの平均化には引き続き一時配列を使う。
+- Windows 実機、Chrome と OBS/CEF での計測、Speech.cpp・SoulX の実音声、30・60 秒の口パク処理は未計測。合成音声と実素材のグラフを使った短縮ベンチで確認した。

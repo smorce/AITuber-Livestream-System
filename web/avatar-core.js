@@ -166,8 +166,13 @@
    return out;
  }
  function mouthTrack(channels,sampleRate,threshold=THRESHOLDS.half){
-   const length=channels[0]?.length||0,mono=new Float32Array(length),db=[];
-   for(const data of channels)for(let i=0;i<length;i++)mono[i]+=data[i]/channels.length;
+   const channel=channels[0],length=channel?.length||0,db=[];
+   let mono=channel;
+   // RMS は二乗し、母音判定は +0 から加算するので、入力の -0 が残っても結果は同じ。
+   if(channels.length!==1||!(channel instanceof Float32Array)){
+     mono=new Float32Array(length);
+     for(const data of channels)for(let i=0;i<length;i++)mono[i]+=data[i]/channels.length;
+   }
    const frame=sampleRate/SHAPE_RATE,span=Math.round(sampleRate*.04);
    for(let i=0;i*frame<length;i++){
      const start=Math.round(i*frame),end=Math.min(length,Math.round((i+1)*frame));
@@ -762,10 +767,41 @@
    for(const [key,tags] of Object.entries(keyframes))if(tags.some(t=>VIDEO_LOOP_NEUTRAL.includes(t)))add(key,2);
    return [...out].map(([key,cost],i)=>({key,cost,bit:cost<2&&i<31?1<<i:0}));
  }
+ function videoStateKeys(names,home,cues){
+   const numbers=new Map(names.map((name,i)=>[name,i])),homeName=String(home);
+   if(!numbers.has(homeName))numbers.set(homeName,numbers.size);
+   // 時刻は 0 か、いずれかのアンカーの前後 3 秒以内。負の時刻も含めてキーの間隔を確保する。
+   let limit=0;
+   for(const {anchor} of cues)limit=Math.max(limit,Math.abs(anchor));
+   const stride=Math.max(1_000_000,2*Math.ceil((limit+3)*1000)+4);
+   // 10 進表記を数値に戻すときの誤差を 0.5ms 未満に抑え、合成後も安全整数に収める。
+   if(stride<=2**42&&Number.isSafeInteger(stride*numbers.size)){
+     return {
+       baseOf:name=>numbers.get(String(name))*stride,
+       millis:time=>{
+         const fixed=time.toFixed(3),ms=Math.round(Number(fixed)*1000);
+         // 負の側を 1 ずらし、旧キーで別だった "-0.000" にも固有の整数を割り当てる。
+         return fixed[0]==='-'?ms-1:ms;
+       },
+     };
+   }
+   // ミリ秒や合成キーの整数精度を保てない場合だけ、旧表記ごとに時刻番号を割り当てる。
+   const times=new Map();
+   return {
+     baseOf:name=>numbers.get(String(name)),
+     millis:time=>{
+       const fixed=time.toFixed(3);
+       if(!times.has(fixed))times.set(fixed,times.size*numbers.size);
+       return times.get(fixed);
+     },
+   };
+ }
  function videoChain(graph,duration,cues){
    const {clips,home,keyframes}=graph;
-   if(Object.keys(keyframes).some(k=>!clips.some(c=>c.from===k&&c.to===k)))return null;
+   const names=Object.keys(keyframes);
+   if(names.some(k=>!clips.some(c=>c.from===k&&c.to===k)))return null;
    const sorted=[...cues].sort((a,b)=>a.anchor-b.anchor),fills={},fillOf=k=>fills[k]??=fillers(clips,k,duration+4);
+   const {baseOf,millis}=videoStateKeys(names,home,sorted);
    // この呼び出しの間、グラフは変わらないので、キーフレームとタグごとの道は1回だけ求める。
    const tagRoutes=new Map(),toTag=(at,gesture)=>{
      let byTag=tagRoutes.get(at);
@@ -777,20 +813,20 @@
    for(const [i,cue] of sorted.entries()){
      const next=new Map(),keep=(key,state)=>{if(!next.has(key)||state.cost<next.get(key).cost)next.set(key,state);};
      const late=Math.min(VIDEO_FIT_LATE,lateFor(sorted,i,duration));
-     // 着く時刻の候補（soonest を除く）とその表記は、このタグのどの予定でも同じなので1回だけ作る。
+     // 着く時刻の候補（soonest を除く）とそのミリ秒キーは、このタグにつき1回だけ求める。
      const grid=[];
-     for(let k=-Math.round(VIDEO_FIT_EARLY/VIDEO_FIT_STEP);k*VIDEO_FIT_STEP<=late+1e-9;k++){const t=cue.anchor+k*VIDEO_FIT_STEP;grid.push([t,t.toFixed(3)]);}
+     for(let k=-Math.round(VIDEO_FIT_EARLY/VIDEO_FIT_STEP);k*VIDEO_FIT_STEP<=late+1e-9;k++){const t=cue.anchor+k*VIDEO_FIT_STEP;grid.push([t,millis(t)]);}
      for(const s of states){
        // 今の身ぶりのままでよいタグは数えない。行けない・間に合わない身ぶりは省ける（省くと高くつく）。
        const here=(keyframes[s.at]||[]).includes(cue.gesture),route=here?null:toTag(s.at,cue.gesture);
-       const stay=s.at+'|'+s.time.toFixed(3),cost=s.cost+(here||!route?0:VIDEO_FIT_SKIP);
+       const stay=baseOf(s.at)+millis(s.time),cost=s.cost+(here||!route?0:VIDEO_FIT_SKIP);
        if(!next.has(stay)||cost<next.get(stay).cost)next.set(stay,{...s,cost});
        if(!route)continue;
        const move=route.reduce((t,c)=>t+span(clips[c]),0),to=clips[route[route.length-1]].to,soonest=s.time+move/VIDEO_FIT_TRAVEL[1];
-       const times=soonest>cue.anchor-VIDEO_FIT_EARLY&&soonest<cue.anchor+late?[...grid,[soonest,soonest.toFixed(3)]]:grid;
-       for(const [arrive,fixed] of times){
+       const base=baseOf(to),times=soonest>cue.anchor-VIDEO_FIT_EARLY&&soonest<cue.anchor+late?[...grid,[soonest,millis(soonest)]]:grid;
+       for(const [arrive,ms] of times){
          if(arrive<soonest-1e-9)continue;
-         const timing=.2*Math.max(0,arrive-cue.anchor)**2+.5*Math.max(0,cue.anchor-arrive)**2,key=to+'|'+fixed;
+         const timing=.2*Math.max(0,arrive-cue.anchor)**2+.5*Math.max(0,cue.anchor-arrive)**2,key=base+ms;
          // part.cost は 0 以上なので、s.cost+timing が既にある予定より安くなければ、どの並びも残らない（split を省く）。
          // 残っている予定の費用は下がるだけなので、一度そうなれば残りのしゃべり待ちも試さなくてよい。
          const floor=s.cost+timing;
