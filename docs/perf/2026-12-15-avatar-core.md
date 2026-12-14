@@ -204,3 +204,90 @@ AVATAR_CORE=/tmp/avatar-core-second-before.js BENCH_QUICK=1 node bench/avatar_co
 - `videoChain` の丸めには引き続き `toFixed(3)` が必要。短縮ベンチで観測した身ぶり5件の `videoSpeech` の増加要因は未特定。
 - ステレオなど複数チャンネルの平均化には引き続き一時配列を使う。
 - Windows 実機、Chrome と OBS/CEF での計測、Speech.cpp・SoulX の実音声、30・60 秒の口パク処理は未計測。合成音声と実素材のグラフを使った短縮ベンチで確認した。
+
+## 第4便 D. mouthTrack のステレオ平均バッファ削減
+
+### 環境と再現コマンド
+
+WSL2（Linux 6.18.58.1-microsoft-standard-WSL2、x86_64）、Intel Core i7-14700KF（28 論理コア）、Node.js v22.21.0、V8 12.4.254.21-node.33。比較元は `127133acdbf0`。リポジトリのルートで実行する。各 Node.js プロセスを論理 CPU 6 に固定し、`bench/avatar_core.bench.cjs` の `speechChannels(48000,60,2,1)` で同一入力を生成した。入力生成とモジュール読み込みを計測の外に置き、初回と、その後のウォームアップ10回に続く1回を計測した。前後を独立プロセスで各5回実行し、組ごとに実行順を交互にした。
+
+確保量は別プロセスで `mouthTrack` 呼び出し中の Float32Array コンストラクターを計測し、生成されたバッキングバッファの `byteLength` を記録した。入力の配列、バッファを共有するビュー、Float64Array、JS のヒープ、プロセス全体のピークメモリは計測対象外。比較する両版とも、この呼び出しで観測した Float32Array は平均用の1本だった。
+
+```bash
+export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH"
+set -euo pipefail
+measure_dir=$(mktemp -d /tmp/avatar-t4.XXXXXX)
+git show 127133acdbf0:web/avatar-core.js > "$measure_dir/before.js"
+cat > "$measure_dir/measure.cjs" <<'NODE'
+const path=require('node:path');
+const {speechChannels}=require(path.resolve('bench/avatar_core.bench.cjs'));
+const [file,mode]=process.argv.slice(2);
+const {mouthTrack}=require(path.resolve(file));
+const rate=48000,channels=speechChannels(rate,60,2,1);
+const run=()=>mouthTrack(channels,rate);
+if(mode==='time'){
+  const timed=()=>{
+    const start=process.hrtime.bigint();
+    const result=run();
+    const ms=Number(process.hrtime.bigint()-start)/1e6;
+    if(result.shapes.length!==1440)throw new Error('Unexpected frame count');
+    return ms.toFixed(3);
+  };
+  const cold=timed();
+  for(let i=0;i<10;i++)run();
+  console.log(cold,timed());
+}else{
+  const NativeFloat32=global.Float32Array,bytes=[];
+  global.Float32Array=new Proxy(NativeFloat32,{
+    construct(target,args,newTarget){
+      const array=Reflect.construct(target,args,newTarget);
+      bytes.push(array.buffer.byteLength);
+      return array;
+    },
+  });
+  try{run();}finally{global.Float32Array=NativeFloat32;}
+  console.log(JSON.stringify(bytes));
+}
+NODE
+for mode in time alloc; do
+  for pair in 1 2 3 4 5; do
+    order=(before after)
+    if (( pair % 2 == 0 )); then order=(after before); fi
+    for variant in "${order[@]}"; do
+      file="$measure_dir/before.js"
+      if [[ $variant == after ]]; then file=web/avatar-core.js; fi
+      printf '%s %s %s ' "$mode" "$pair" "$variant"
+      taskset -c 6 node "$measure_dir/measure.cjs" "$file" "$mode"
+    done
+  done
+done
+```
+
+### 改善前・改善後
+
+各5試行の中央値と観測範囲（最小〜最大）。
+
+| 指標 | 単位 | 改善前 | 改善後 |
+|---|---|---:|---:|
+| `mouthTrack` 初回 | ms | 41.362（37.243〜45.168） | 28.985（27.112〜29.200） |
+| `mouthTrack` ウォームアップ後 | ms | 16.212（14.793〜23.689） | 13.747（12.644〜19.776） |
+| ステレオ平均用 Float32Array の実確保量 | バイト | 11,520,000（11,520,000〜11,520,000） | 7,680（7,680〜7,680） |
+
+### 効果と採否
+
+2本の Float32Array 入力で、RMS は必要なサンプルをその場で混合する。母音判定は既存の40 ms窓の値を最大1窓分の Float32Array に書き込み、同じ呼び出し内で使い回す。平均サンプルは第1チャンネルの長さと入力順に従い、+0 から各チャンネルを足すたびに Float32 に丸める。フレーム位置、窓端、RMS の加算順、母音判定と平滑化を維持した。
+
+全5試行で 11,512,320 バイト（99.93%）削減した。旧版の「約11 MB」は `48,000 × 60 × 4` からの試算で、表の 11,520,000 バイトは実際に生成されたバッファで観測した値。処理時間の中央値は初回が29.9%、ウォームアップ後が15.2%短縮した。ウォームアップ後の観測範囲は重なるものの、反復で一貫した悪化は見られず、出力もビット一致したため採用した。
+
+### 退行確認
+
+- 固定 seed の左右非対称音声、空・無音、符号付きゼロ・NaN、桁落ちと非正規化数、末尾の不完全窓、左右の長さが異なる入力で比較した。24・44.1・48 kHz と既定および明示閾値の組み合わせで、テスト独自の旧平均をモノラル経路に渡し、`shapes` 全体と `openings` の Float64 ビット列が一致した。
+- 既存ゴールデンと新設テストを候補適用前と適用後に確認した。指定の `node --test tests/avatar-core-perf.test.cjs tests/avatar-core-perf2.test.cjs tests/avatar-player-perf.test.cjs` は両方で9件成功した。描画順、口画像の解決順と素材未準備時のフォールバックも既存テストで確認した。
+- `node --test tests/*.test.cjs` は189件成功した。一時領域から読み込んだ候補で中間の Float32 丸めを省くと、24 kHz の非正規化数ケースで `openings` のビット比較が失敗した。
+- アプリ側のコミット指定に従い、テスト・実装・文書は作業コピーの差分として引き渡す。
+
+### 残存課題と未検証の事項
+
+- 3チャンネル以上と Float32Array 以外を含む入力は既存の平均経路を使う。今回の計測条件と最適化の対象を Float32Array のステレオに絞った。
+- ピークメモリや GC の影響、他の入力条件での処理時間は未計測。今回は平均用の実確保量と48 kHz・60秒の処理時間を直接比較した。
+- Windows 実機での起動、OBS のブラウザソース（CEF）での96fps描画とコマ落ち、Speech.cpp の実音声での処理時間と口パク・身ぶりの同期は未検証。この環境では合成音声の Node.js テストと計測を実行した。
