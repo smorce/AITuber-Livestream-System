@@ -20,7 +20,11 @@ def spread(values, known, allowed, reach):
         if not ring.any():
             break
         around = box_blur(values, 1)
-        values[ring] = around[ring] / np.maximum(weight[ring, None], 1e-9)
+        expanded = around[ring] / np.maximum(weight[ring, None], 1e-9)
+        if step == 1:
+            # 最初の書き込みで、従来の np.where と同じ結果型に揃える。
+            values = values.astype(np.result_type(values, expanded), copy=False)
+        values[ring] = expanded
         distance[ring] = step
         known = known | ring
     return values, distance

@@ -292,3 +292,52 @@ BENCH_QUICK=1 /usr/bin/time -p uv run --offline --link-mode=copy --with numpy --
 - フレームの位置合わせは候補数が多く、通常計測で最も時間を使う。補間方法の置き換えや探索候補の削減は、候補の順位や出力画素が変わり得るため実施していない。
 - 中割では FFmpeg に渡す連結 RGB バッファーを作る。標準入力への逐次書き込みは、子プロセス異常時の振る舞いも確認する必要があり実施していない。
 - Windows 実機の計測は未実施。Pillow と BLAS の配布ビルドによる出力差、OpenCV の有無による速度・RSS、FFmpeg の起動・符号化とファイル入出力、Windows 側のファイル名・パスでの CLI 動作を未確認。今回のベンチで使う `resource` は Linux / macOS 向け。
+
+## 第3便の型・画素等価性と短縮計測
+
+### 環境とコマンド
+
+WSL2 の Linux 6.18.58.1（x86_64）、Intel Core i7-14700KF（論理 28 CPU）、認識メモリ 49,328,152 KiB。CPython 3.12.3、uv 0.7.13、NumPy 2.5.5、Pillow 13.0.0、OpenCV 5.1.0、FFmpeg 6.1.1-3ubuntu5（libx264）を使用した。第3便の修正前（`f90f33e`）と修正後で同じ素材・コマンドを使い、各道具を 1 回ずつ計測した。BLAS と OpenMP はベンチの子プロセスごとに 1 スレッドに固定した。
+
+```bash
+export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH"
+set -euo pipefail
+unset UV_PROJECT_ENVIRONMENT
+command -v ffmpeg >/dev/null
+~/.local/bin/uv run --link-mode=copy --with numpy --with pillow --with opencv-python-headless python -m pytest -q \
+  tests/test_tools_image_perf.py tests/test_seam_fix.py tests/test_bend_pose.py \
+  tests/test_build_inbetweens.py tests/test_build_avatar_frame.py tests/test_prepare_mouths.py
+BENCH_QUICK=1 ~/.local/bin/uv run --link-mode=copy --with numpy --with pillow --with opencv-python-headless python bench/tools_image_bench.py
+```
+
+修正前の回帰確認では、同じ pytest コマンドの対象を `tests/test_tools_image_perf.py` のみに絞った。修正後の verify では、短縮ベンチの最終行を JSON として読み、`area == "tools-image"`、指標数 12、全 RSS 指標の単位 `MB` と正の値を検査した。
+
+### 修正前と修正後
+
+第2便の表は当時の MiB 記録として保存した。下表の修正前 RSS は、旧 JSON が `MB` と表記していた MiB 値に `1,048,576 / 1,000,000` を掛け、修正後と同じ十進 MB に揃えた。
+
+| 道具 | 修正前 (ms) | 修正後 (ms) | 修正前の最大 RSS (MiB 原値) | 修正前の最大 RSS (MB 換算) | 修正後の最大 RSS (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `build_avatar` | 1,430.14 | 1,528.43 | 251.10 | 263.29 | 263.31 |
+| `build_avatar_frame` | 4,799.46 | 4,773.06 | 72.34 | 75.85 | 75.83 |
+| `build_inbetweens` | 83.19 | 83.73 | 71.82 | 75.31 | 74.72 |
+| `bend_pose` | 35.46 | 35.88 | 78.20 | 82.00 | 82.00 |
+| `prepare_mouths` | 5.26 | 5.38 | 33.23 | 34.85 | 34.59 |
+| `seam_fix` | 222.53 | 228.70 | 47.08 | 49.37 | 49.59 |
+
+`bend_pose` は約 0.42 ms、`seam_fix` は約 6.17 ms 長く出た。変更のない `build_avatar` も約 98 ms 長く出ており、各 1 回の観測から施策別の速度差は判定できない。RSS の単位を揃えると、この計測での前後差は全道具で 0.60 MB 未満だった。
+
+### 施策別の効果と退行確認
+
+- `spread` は最初に ring へ書く時点で従来の `np.where` と同じ dtype に昇格し、環が空の場合は初期の dtype を維持する。float32 入力で 2 段広がるケースと広がらないケースの値・距離・両 dtype が、`fa859d2` の参照計算と厳密に一致した。
+- `reach` は OpenCV に渡す `allowed` を必要な場合だけ論理積の形状に広げる。同形状の高速経路、逆方向のブロードキャスト、空の seed、整数の反復経路を含め、従来の `grow` 反復と形状・全要素が一致した。
+- RSS は計測時に `resource` を読み込み、Linux の KiB と macOS のバイトを十進 MB に揃えた。独立 Python プロセスで `resource` の import を拒否してもテスト収集に必要なベンチモジュールを import できた。模擬した Linux の 125,000 KiB と macOS の 128,000,000 B は、どちらも 128 MB になった。
+- 符号化前の既存ゴールデンに加え、RGB・RGBA、リサイズ、冒頭・末尾の静止区間を含む合成 PNG 8 枚を使った。現行の `_convert_one` と、`fa859d2` の読み出し・符号化入力を再現した手順を同じ FFmpeg で実際に符号化した。rgb24 への復号結果は両方とも全 6 フレームで、順序・`uint8`・64×64×3 の形状・各フレームの画素 SHA-256 が一致した。PNG と MP4 は pytest の一時ディレクトリに作成した。
+
+修正前の回帰テストは 13 件成功・5 件失敗。実エンコード比較と符号化前のゴールデンは初回から成功した。失敗したのは ring が広がる場合の値の dtype、`allowed` が小さい場合のブロードキャスト、`resource` なしの import、Linux と macOS の RSS 単位テストだった。修正後の指定 verify は終了コード 0 で、40 件成功と短縮 JSON の検査通過を確認した。既存の中割テストから、マルチスレッドプロセスでの `fork()` に関する Python の非推奨警告が 1 件出た。
+
+### 残存課題と未検証事項
+
+- 今回の性能比較は指定の短縮計測に限った。通常サイズでの再計測、複数回の計測による速度差の評価、フレーム位置合わせや FFmpeg への逐次転送の追加最適化は、今回の型・画素等価性修正の対象外とした。
+- RSS の実測には `resource` が必要。Windows 相当の import 条件は独立プロセスで模擬した。Windows 実機、Windows 上の FFmpeg とパス処理、macOS 実機での RSS は、WSL2 の作業環境では確認していない。
+- OBS の映像表示・配信連携と Speech.cpp の起動・音声再生は、画像生成道具のオフライン検証の対象外のため未確認。
