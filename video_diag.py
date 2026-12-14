@@ -60,11 +60,15 @@ def row(event, clips):
 
 def append(path, data, limit=LIMIT):
     """1行追記する。limit バイトを超えるなら、今のファイルを .1 に回してから書く（世代は1つ）。"""
-    line = json.dumps(data, ensure_ascii=False, separators=(',', ':')) + '\n'
+    line_bytes = (json.dumps(data, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
     try:
-        if path.exists() and path.stat().st_size + len(line.encode('utf-8')) > limit:
-            os.replace(path, path.with_name(path.name + '.1'))
-        with path.open('a', encoding='utf-8') as f:
-            f.write(line)
+        try:
+            size = os.stat(path).st_size
+        except FileNotFoundError:
+            size = None
+        if size is not None and size + len(line_bytes) > limit:
+            os.replace(path, os.fspath(path) + '.1')
+        with open(path, 'ab') as f:
+            f.write(line_bytes)
     except OSError as error:
         log.warning('Video diagnostics write failed: %s', error)
