@@ -59,8 +59,11 @@ def row(event, clips):
 
 
 def append(path, data, limit=LIMIT):
-    """1行追記する。limit バイトを超えるなら、今のファイルを .1 に回してから書く（世代は1つ）。"""
-    line_bytes = (json.dumps(data, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+    """1行追記する。limit バイトを超えるなら、今のファイルを .1 に回してから書く（世代は1つ）。
+
+    改行はテキストモードで書いていた頃と同じ OS の改行（Windows は CRLF）。書けたら True。
+    """
+    line_bytes = (json.dumps(data, ensure_ascii=False, separators=(',', ':')) + os.linesep).encode('utf-8')
     try:
         try:
             size = os.stat(path).st_size
@@ -70,5 +73,7 @@ def append(path, data, limit=LIMIT):
             os.replace(path, os.fspath(path) + '.1')
         with open(path, 'ab') as f:
             f.write(line_bytes)
+        return True
     except OSError as error:
         log.warning('Video diagnostics write failed: %s', error)
+        return False
