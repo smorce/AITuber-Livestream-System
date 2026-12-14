@@ -59,14 +59,13 @@
    // 同じファイルの口（ロゼの い・う・お・半分）は同じ画像を共有する（同じ絵かを画像の一致で判定するため）。
    const mouths={},images=new Map();
    const entries=Object.entries(graph.mouths||{}).map(([shape,file])=>[shape,new URL(file,url).href]);
-   // 並列に読んでも、失敗時に報告する素材は従来どおり一覧の先頭から選ぶ。
+   // 並列に読み始め、結果は一覧順に待つ。失敗したら後続の完了を待たずに静止画へ切り替える。
    for(const [,href] of entries)if(!images.has(href))images.set(href,loadImage(href).then(image=>({image}),error=>({error})));
-   const results=await Promise.all(entries.map(([,href])=>images.get(href)));
-   entries.forEach(([shape],i)=>{
-     const {image,error}=results[i];
+   for(const [shape,href] of entries){
+     const {image,error}=await images.get(href);
      if(error)throw error;
      mouths[shape]=image;
-   });
+   }
    if(!mouths.closed)throw new Error('キーフレーム動画の口の絵がありません: 口 closed');
    for(const clip of graph.clips)clip.src=new URL(clip.file,url).href;
    const rest=graph.clips.findIndex(c=>c.from===graph.home);

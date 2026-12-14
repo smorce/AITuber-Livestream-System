@@ -470,6 +470,7 @@
    const frames=steadyFrames(track.frames);
    if(frames instanceof Float64Array){
      const n=frames.length>>2,f=Math.min(n-1,Math.max(0,time*track.fps));
+     if(Number.isNaN(f))throw new TypeError('Mouth pose frame index is NaN');
      const i=Math.floor(f),t=f-i,a=4*i,b=4*Math.min(n-1,i+1);
      return {x:frames[a]+(frames[b]-frames[a])*t,y:frames[a+1]+(frames[b+1]-frames[a+1])*t,
        angle:frames[a+2]+(frames[b+2]-frames[a+2])*t,scale:frames[a+3]+(frames[b+3]-frames[a+3])*t};
