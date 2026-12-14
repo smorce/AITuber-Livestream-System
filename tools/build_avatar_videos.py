@@ -106,11 +106,17 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     # 追跡は 1 本ずつ時間がかかるので、まだの動画を並べて追跡し、結果（.track.json）を build で使う。
-    with ProcessPoolExecutor(args.jobs) as pool:
-        list(pool.map(partial(_track, args.manifest), untracked(args.folder)))
-    result, warnings = build(args.folder, partial(_track, args.manifest))
+    tracker = partial(_track, args.manifest)
+    videos = untracked(args.folder)
+    if args.jobs <= 0:
+        raise ValueError('max_workers must be greater than 0')
+    if videos:
+        with ProcessPoolExecutor(min(args.jobs, len(videos))) as pool:
+            for _ in pool.map(tracker, videos):
+                pass
+    result, warnings = build(args.folder, tracker)
     out = Path(args.folder) / 'videos.json'
-    out.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+    out.write_text(json.dumps(result, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     for warning in warnings:
         print('注意:', warning)
     print(f"{len(result['clips'])} 本 → {out}")
