@@ -15,9 +15,10 @@ const core=require('../web/avatar-core.js');
 const SEEK_COST=.45,DECODE=.95,STEP=1/96,FILE='待機→説明.mp4';
 
 // 単一クリップの予定で、予定時刻を 1/96 秒刻みで進めながら render を呼ぶ。最初に drift を与え、その後 seconds 秒ぶんの seek の記録を返す。
-async function run({drift=.6,seconds=3,stub=true,decode=DECODE,extra={}}={}){
+// freeze: 最初の seek が済んだ後、この秒数だけコマが進まない（seek を終えても次のコマが出てこない。診断記録の 待機→意気込み.mp4）。
+async function run({drift=.6,seconds=3,stub=true,decode=DECODE,freeze=0,extra={}}={}){
  const h=harness(),events=[];
- h.player.listen((type,event)=>events.push({type,...event}));
+ h.player.listen((type,event,at)=>events.push({type,...event,at:(at-1700000000000)/1000}));
  const character=await h.player.load(manifestUrl);
  const graph=character.video.graph,index=graph.clips.findIndex(c=>c.file===FILE),clip=graph.clips[index];
  const plan=[{clip:index,slot:0,offset:0,start:0,end:clip.duration}];
@@ -27,19 +28,24 @@ async function run({drift=.6,seconds=3,stub=true,decode=DECODE,extra={}}={}){
  h.player.render(character,{...base,time:0,at:0});
  const element=clip.elements[0];
  // テスト側で要素をラップし、seeking と currentTime を偽時計で動かす。
- let position=element.currentTime,seeking=false,target=0,seekEnd=0,last=0;
+ let position=element.currentTime,seeking=false,target=0,seekEnd=0,last=0,frozen=false,freezeUntil=0;
  if(stub){
    Object.defineProperty(element,'seeking',{get:()=>seeking});
    Object.defineProperty(element,'currentTime',{
      get:()=>seeking?target:position,
      set(value){target=value;seeking=true;seekEnd=now+SEEK_COST;},
    });
+   // コマが出てこない間は、今のコマしかない（readyState 1。診断記録の ready:1）。
+   Object.defineProperty(element,'readyState',{get:()=>now<freezeUntil?1:2});
  }
  const tick=t=>{
    now=t;h.advance(t*1000);
    if(!stub)return;
-   if(seeking&&now>=seekEnd-1e-9){seeking=false;position=target;}
-   else if(!seeking&&!element.paused)position+=(now-last)*Math.min(element.playbackRate,decode);
+   if(seeking&&now>=seekEnd-1e-9){
+     seeking=false;position=target;
+     if(freeze&&!frozen){frozen=true;freezeUntil=now+freeze;}
+   }
+   else if(!seeking&&!element.paused&&now>=freezeUntil)position+=(now-last)*Math.min(element.playbackRate,decode);
    last=now;
  };
  const steps=Math.round((seconds+SEEK_COST+.1)/STEP),times=[];
@@ -61,6 +67,14 @@ test('再現: drift 0.6秒の seek の後、3秒の間に drift 起因の seek �
  // 最初の seek（与えた drift によるもの）の後に続いた seek。修正前は約1.3秒ごとに 0.5秒強で seek し続けていた。
  const chained=seeks.slice(1);
  assert.ok(chained.length<=1,`drift 起因の seek が続いた: ${JSON.stringify(seeks.map(s=>[s.seconds,s.planned,s.current]))}`);
+});
+
+test('再現: seek を終えても次のコマが出てこない間に、同じくらいの遅れで seek を繰り返さない（冷却は seek を出した時から数える）',async()=>{
+ const {seeks}=await run({drift:.6,seconds:2,decode:9,freeze:.9});
+ assert.ok(seeks.length>=1);
+ // 最初の seek から1秒以内の、遅れ 2×VIDEO_SEEK（1秒）以下の seek。修正前は seek の所要時間ごとに 0.5秒強で繰り返していた。
+ const again=seeks.slice(1).filter(s=>s.at-seeks[0].at<1-1e-6&&s.seconds<=1);
+ assert.deepEqual(again,[],`続けて seek した: ${JSON.stringify(seeks.map(s=>[s.seconds,+s.at.toFixed(3)]))}`);
 });
 
 test('回帰: ずれが小さい（<0.5秒）普通の再生では seek せず、速さの補正だけで追う',async()=>{
