@@ -244,7 +244,7 @@
      // 音声後の待機への戻りで遅れたときは飛ばずに追いつく（homeReturn）。
      const drift=state.time-element.currentTime;
      // 使う範囲より前の止まったコマにいるなら、ずれが小さくても飛ぶ（前もって合わせられなかったとき）。
-     // drift 起因の seek は直近の所要時間ぶん先へ飛び、終えてから VIDEO_SEEK_COOLDOWN 秒は大きすぎない遅れなら飛ばない（videoSeekPlan）。
+     // drift 起因の seek は直近の所要時間ぶん先へ飛び、出してから（終えたらそこから）VIDEO_SEEK_COOLDOWN 秒は大きすぎない遅れなら飛ばない（videoSeekPlan）。
      const seek=element.seeking?null:videoSeekPlan(drift,{homing:state.homing,skips:videoSkipsIn(clip,element.currentTime,state.time),time:state.time,clip,
        cost:seekTimes.get(element)?.cost??null,since:seekSince(element)},VIDEO_SEEK,VIDEO_SEEK_COOLDOWN);
      if(seek){
@@ -253,6 +253,8 @@
        element.currentTime=seek.time;
        const times=seekTimes.get(element)??{cost:null,done:null};
        times.start=performance.now()/1000;times.drift=seek.drift;
+       // 冷却は seek を出した時から数える（終えても次のコマが出てこない間に、同じ遅れで飛び直さないように）。
+       if(seek.drift)times.done=times.start;
        seekTimes.set(element,times);
      }
      const rate=state.rate*(1+Math.max(-VIDEO_CATCH,Math.min(VIDEO_CATCH,drift)));
@@ -383,9 +385,9 @@
  }
  // 流している動画が予定からこれ以上ずれたら、その位置へ飛ぶ（秒）。それより小さいずれは、速さを最大 VIDEO_CATCH の割合だけ変えて追いつく。
  const VIDEO_SEEK=.5,VIDEO_CATCH=.25,VIDEO_STALL_LOG=20;
- // drift 起因の seek を終えてからこの秒数（performance.now 基準）は、ずれが 2*VIDEO_SEEK 以下なら飛ばない。
+ // drift 起因の seek を出してから（終えたらそこから）この秒数（performance.now 基準）は、ずれが 2*VIDEO_SEEK 以下なら飛ばない。
  const VIDEO_SEEK_COOLDOWN=1;
- // 再生器ごとの直近の seek：所要秒（cost）、測りかけの開始時刻（start）、drift 起因か（drift）、drift 起因の seek を終えた時刻（done）。
+ // 再生器ごとの直近の seek：所要秒（cost）、測りかけの開始時刻（start）、drift 起因か（drift）、drift 起因の seek を出した時刻・終えた時刻（done。終えたら上書き）。
  const seekTimes=new WeakMap();
  function seekSince(element){
    const done=seekTimes.get(element)?.done;
