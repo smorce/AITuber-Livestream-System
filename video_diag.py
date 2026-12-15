@@ -21,10 +21,21 @@ MAX_CLIPS = 64
 NUMBERS = {'stuckAt', 'current', 'planned', 'mediaTime', 'rate', 'ahead'}
 COUNTS = {'dropped', 'total', 'ready', 'network', 'waits', 'elements'}
 FLAGS = {'stalled', 'paused'}
+# 止まりの記録に添える、止まる前の様子（数値の行の並び）。キー: (1行の数, 最大の行数)。
+ROWS = {'trace': (6, 256), 'marks': (3, 64)}
 
 
 def _number(value, high):
     return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= high
+
+
+def _rows(value, width, most):
+    return (isinstance(value, list) and len(value) <= most
+            and all(isinstance(r, list) and len(r) == width and all(_signed(x) for x in r) for r in value))
+
+
+def _signed(value):
+    return type(value) in (int, float) and math.isfinite(value) and abs(value) <= 86400
 
 
 def row(event, clips):
@@ -51,7 +62,8 @@ def row(event, clips):
         out.update(clip=clip, seconds=seconds)
         for key, value in rest.items():
             ok = (key in NUMBERS and _number(value, 86400) or key in COUNTS and type(value) is int and 0 <= value < 10**9
-                  or key in FLAGS and type(value) is bool or key == 'next' and value in clips)
+                  or key in FLAGS and type(value) is bool or key == 'next' and value in clips
+                  or key in ROWS and _rows(value, *ROWS[key]))
             if not ok:
                 return None
             out[key] = value

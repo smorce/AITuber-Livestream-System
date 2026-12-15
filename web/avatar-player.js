@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,stallProbe,bufferedAhead,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,stallProbe,bufferedAhead,traceRows,markRows,TRACE_SPAN,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
 
  function loadImage(url){
@@ -87,7 +87,8 @@
    if(!clip.elements[slot]){
      const element=clip.elements[slot]=Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src:clip.src});
      // 映っている再生器がデータ待ちになった回数（止まりの記録に添える）。
-     element.addEventListener('waiting',()=>{if(video.active===element)video.waits=(video.waits??0)+1;});
+     element.addEventListener('waiting',()=>{if(video.active===element){video.waits=(video.waits??0)+1;mark(5,1);}});
+     mark(6,1);
      // 初めて使う前に、全コマの口座標の平滑化を済ませる。
      if(first&&clip.frames?.length)mouthPoseAt(clip,0);
    }
@@ -137,10 +138,12 @@
  // 使う再生器を、次に使う位置へ前もって合わせる（前の発話で最後まで流した動画も、毎回合わせ直す）。
  // 発話の始めは全部の区間、切り替えのたびに after 秒より後の区間。映っている動画は飛ばさない（warm で待機の絵に切り替えてから、もう一度合わせる）。
  function preseek(video,plan,after){
+   let count=0;
    for(const {clip,slot,offset} of videoPreseeks(plan,after)){
      const element=clipElement(video,clip,slot);
-     if(element!==video.active&&!element.seeking&&Math.abs(element.currentTime-offset)>1e-3)element.currentTime=offset;
+     if(element!==video.active&&!element.seeking&&Math.abs(element.currentTime-offset)>1e-3){element.currentTime=offset;count++;}
    }
+   if(count)mark(1,count);
  }
  // 目の絵：まばたきを優先し、開いている間は目線（left・right・down）の絵があれば使う。
  // 顔に半目の絵がなければ、まばたきの半目の間も閉じた目にする。顔のない中割のコマは絵のまま。
@@ -221,6 +224,7 @@
    // 切り替えでも、近い位置なら飛ばずに流し始める（読み込み済みの動画は 0 秒の位置にあり、飛ぶと少し待たされる）。
    // 切り替えたら、映らなくなった再生器も含めて、この先で使う再生器を次の位置へ合わせておく。
    if(video.active!==element){
+     mark(2,state.clip);
      // 前の動画が同じ発話の予定位置まで進んでいなかったら記録する（映像が飛んで見える原因を調べるため）。
      const lag=video.active?switchLag(video.planned,video.active.currentTime,state.plan):0;
      if(lag)noteVideo({type:'switch',clip:video.planned.file,next:clip.file,seconds:+lag.toFixed(3),planned:+video.planned.time.toFixed(3),current:+video.active.currentTime.toFixed(3)},video.active);
@@ -251,6 +255,7 @@
        // 同じ動画を流している途中の大きな補正だけを記録する（切り替え時の頭出し・止めている間は数えない）。
        if(Math.abs(drift)>VIDEO_SEEK)noteVideo({type:'seek',clip:clip.file,seconds:+Math.abs(drift).toFixed(3),planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3)},element);
        element.currentTime=seek.time;
+       if(seek.drift)mark(3,drift);
        const times=seekTimes.get(element)??{cost:null,done:null};
        times.start=performance.now()/1000;times.drift=seek.drift;
        // 冷却は seek を出した時から数える（終えても次のコマが出てこない間に、同じ遅れで飛び直さないように）。
@@ -294,6 +299,10 @@
      }
    }
    // 体の映像が止まっていたら、どこで何秒止まったかを残す（再現しにくい止まりを調べるため）。
+   if(!!state.homing!==!!video.homing){video.homing=!!state.homing;if(state.homing)mark(8,1);}
+   const now=performance.now()/1000;
+   (video.trace??=[]).push({at:now,cur:element.currentTime,planned:state.time,ready:element.readyState,rate:element.playbackRate,seeking:element.seeking,paused:element.paused,drawn});
+   while(video.trace[0].at<now-TRACE_SPAN)video.trace.shift();
    const stalling=video.stall?.since!=null;
    video.stall=videoStall(video.stall,{now:performance.now()/1000,drawn,playing:!!state.plan&&!state.hold});
    // 止まっている間の再生器の様子（最も悪いとき）と、最後にコマが描けてからの waiting の回数を数える
@@ -306,7 +315,8 @@
      const probe=video.probe,q=element.getVideoPlaybackQuality?.();
      const record={seconds:+video.stall.ended.toFixed(3),file:stuckClip.file,stuckAt:+stuckAt.toFixed(3),next:clip.file,planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3),
        rate:+probe.rate.toFixed(3),ready:probe.ready,ahead:+probe.ahead.toFixed(3),paused:probe.paused,waits:(video.waits??0)-video.stallWaits,network:element.networkState,
-       elements:video.graph.clips.reduce((n,c)=>n+(c.elements?.filter(Boolean).length??0),0),...(q&&{dropped:q.droppedVideoFrames,total:q.totalVideoFrames}),at:new Date().toISOString()};
+       elements:video.graph.clips.reduce((n,c)=>n+(c.elements?.filter(Boolean).length??0),0),...(q&&{dropped:q.droppedVideoFrames,total:q.totalVideoFrames}),
+       trace:traceRows(video.trace,now),marks:markRows(marks,now),at:new Date().toISOString()};
      video.stalls=video.stalls?.slice(1-VIDEO_STALL_LOG)??[];
      video.stalls.push(record);
      const {file,at,...fields}=record;
@@ -389,6 +399,15 @@
  const VIDEO_SEEK_COOLDOWN=1;
  // 再生器ごとの直近の seek：所要秒（cost）、測りかけの開始時刻（start）、drift 起因か（drift）、drift 起因の seek を出した時刻・終えた時刻（done。終えたら上書き）。
  const seekTimes=new WeakMap();
+ // 止まりの記録に添える、ページがしたことの印（markRows）。TRACE_SPAN 秒より古いものは捨てる。
+ const marks=[];
+ function mark(kind,value){
+   const now=performance.now()/1000;
+   marks.push({at:now,kind,value});
+   while(marks[0].at<now-TRACE_SPAN)marks.shift();
+ }
+ if(typeof PerformanceObserver==='function'&&PerformanceObserver.supportedEntryTypes?.includes('longtask'))
+   new PerformanceObserver(list=>{for(const e of list.getEntries())mark(4,e.duration);}).observe({type:'longtask'});
  function seekSince(element){
    const done=seekTimes.get(element)?.done;
    return done==null?null:performance.now()/1000-done;

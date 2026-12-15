@@ -68,3 +68,78 @@ test('体の映像の止まりの記録に、止まっている間の速さ・re
   assert.ok(Math.abs(stall.ahead-(1.2-stuck))<.01);
   assert.ok(Number.isInteger(stall.elements)&&stall.elements>=1);
 });
+
+// ---- 止まる前2秒の様子（trace）と、その間にページがしたこと（marks） ----
+const {traceRows,TRACE_SPAN}=require('../web/avatar-core.js');
+
+test('trace: 終わりの時刻からの相対秒（ミリ秒に丸める）と、seeking・paused・描けたかの印にまとめる。TRACE_SPAN 秒より前は捨てる',()=>{
+  const samples=[
+    {at:7,cur:1,planned:1,ready:4,rate:1,seeking:false,paused:false,drawn:true},
+    {at:9.5,cur:1.2004,planned:1.3,ready:4,rate:1.25,seeking:false,paused:false,drawn:true},
+    {at:9.9,cur:1.2004,planned:1.7,ready:1,rate:1.4,seeking:true,paused:false,drawn:false},
+    {at:10,cur:1.3,planned:1.8,ready:2,rate:1.4,seeking:false,paused:true,drawn:false},
+  ];
+  assert.equal(TRACE_SPAN,2);
+  assert.deepEqual(traceRows(samples,10),[[-.5,1.2,1.3,4,1.25,4],[-.1,1.2,1.7,1,1.4,1],[0,1.3,1.8,2,1.4,2]]);
+});
+
+test('trace: 高いリフレッシュレート（144Hz）でも直近 240 行までにする',()=>{
+  const samples=Array.from({length:288},(_,i)=>({at:8+i/144,cur:0,planned:0,ready:4,rate:1,seeking:false,paused:false,drawn:true}));
+  const rows=traceRows(samples,8+287/144);
+  assert.equal(rows.length,240);
+  assert.equal(rows.at(-1)[0],0);
+});
+
+test('marks: 終わりの時刻からの相対秒と種類・値。TRACE_SPAN 秒より前は捨てる',()=>{
+  const {markRows}=require('../web/avatar-core.js');
+  assert.deepEqual(markRows([{at:7,kind:1,value:8},{at:9.2,kind:3,value:.5123},{at:9.95,kind:5,value:1}],10),[[-.8,3,.512],[-.05,5,1]]);
+});
+
+test('止まりの記録に、止まる前2秒の trace と marks（waiting・頭出し）を添える',async()=>{
+  const h=harness(),events=[];
+  h.player.listen((type,event)=>events.push({type,...event}));
+  const character=await h.player.load(manifestUrl);
+  const graph=character.video.graph,index=graph.clips.findIndex(c=>c.file==='待機→説明.mp4'),clip=graph.clips[index];
+  const plan=[{clip:index,slot:0,offset:0,start:0,end:clip.duration}];
+  const base={clip:index,slot:0,plan,hold:false,rate:1,mouth:'closed',previousMouth:'closed',mouthMix:1,opening:0,jaw:0,breath:0};
+  const step=1/96;
+  let t=0;
+  const frame=()=>{h.advance(t*1000);h.player.render(character,{...base,time:t,at:t});};
+  frame();
+  const element=clip.elements[0];
+  for(;t<1;t+=step){element.currentTime=t;frame();}
+  const stuck=element.currentTime;
+  element.readyState=1;
+  element.fire('waiting');
+  for(const end=t+.4;t<end;t+=step)frame();
+  element.readyState=4;
+  for(const end=t+.1;t<end;t+=step){element.currentTime=stuck+(t-end+.1);frame();}
+  const stall=events.find(e=>e.type==='stall');
+  assert.ok(Array.isArray(stall.trace)&&stall.trace.length>100,'約2秒ぶんのコマごとの様子');
+  assert.ok(stall.trace.every(r=>r.length===6&&r[0]<=0&&r[0]>=-2));
+  assert.equal(stall.trace.at(-1)[0],0);
+  assert.ok(stall.trace.some(r=>r[3]===1),'readyState 1 のコマがある');
+  assert.ok(stall.marks.some(m=>m[1]===5),'waiting の印がある');
+  assert.ok(stall.marks.some(m=>m[1]===2),'切り替え（最初の描画）の印がある');
+});
+
+test('音声が終わり待機へ戻り始めた（homing になった）ときの印を、止まりの記録の marks に添える',async()=>{
+  const h=harness(),events=[];
+  h.player.listen((type,event)=>events.push({type,...event}));
+  const character=await h.player.load(manifestUrl);
+  const graph=character.video.graph,index=graph.clips.findIndex(c=>c.file==='説明→待機.mp4'),clip=graph.clips[index];
+  const plan=[{clip:index,slot:0,offset:0,start:0,end:clip.duration}];
+  const base={clip:index,slot:0,plan,hold:false,rate:1,mouth:'closed',previousMouth:'closed',mouthMix:1,opening:0,jaw:0,breath:0};
+  const step=1/96;
+  let t=0,homing=false;
+  const frame=()=>{h.advance(t*1000);h.player.render(character,{...base,time:t,at:t,homing});};
+  frame();
+  const element=clip.elements[0];
+  for(;t<1;t+=step){element.currentTime=t;frame();}
+  homing=true;
+  const stuck=element.currentTime;
+  for(const end=t+.4;t<end;t+=step)frame();
+  for(const end=t+.1;t<end;t+=step){element.currentTime=stuck+(t-end+.1);frame();}
+  const stall=events.find(e=>e.type==='stall');
+  assert.equal(stall.marks.filter(m=>m[1]===8).length,1);
+});

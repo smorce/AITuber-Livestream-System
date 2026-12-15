@@ -1005,6 +1005,19 @@
    if(!probe)return {...sample};
    return {rate:Math.max(probe.rate,sample.rate),ready:Math.min(probe.ready,sample.ready),ahead:Math.min(probe.ahead,sample.ahead),paused:probe.paused||sample.paused};
  }
+ // 止まりの記録に添える、止まる前 TRACE_SPAN 秒の様子（原因を調べるため。再生は変えない）。時刻は終わり end からの相対秒。
+ // traceRows: 描画ごとの再生器の様子 → [相対秒, currentTime, 予定の位置, readyState, 速さ, 印]（印は seeking 1・paused 2・描けた 4 の和）。
+ // markRows : その間にページがしたこと → [相対秒, 種類, 値]。種類は 1 頭出し（本数）・2 切り替え（動画の番号）・3 遅れによる seek（遅れ秒）・
+ //            4 重い処理（longtask のミリ秒）・5 waiting・6 動画要素を作った・8 音声が終わり待機へ戻り始めた。
+ // 行は直近 TRACE_ROWS 行まで（リフレッシュレートの高い画面でも、サーバーの上限 256 行に収める）。
+ const TRACE_SPAN=2,TRACE_ROWS=240;
+ const round3=x=>Math.round(x*1000)/1000||0;
+ function traceRows(samples,end){
+   return samples.filter(s=>s.at>=end-TRACE_SPAN).slice(-TRACE_ROWS).map(s=>[round3(s.at-end),round3(s.cur),round3(s.planned),s.ready,round3(s.rate),(s.seeking?1:0)+(s.paused?2:0)+(s.drawn?4:0)]);
+ }
+ function markRows(marks,end){
+   return marks.filter(m=>m.at>=end-TRACE_SPAN&&m.at<=end).map(m=>[round3(m.at-end),m.kind,round3(m.value)]);
+ }
  // 映像の乱れの記録（原因を調べるため。再生は変えない）。同じ種類・同じ動画の出来事が VIDEO_EVENT_MERGE 秒以内に
  // 続いたら1件にまとめて（最大の秒数・回数・最初と最後の時刻）、直近 VIDEO_EVENT_LOG 件だけ残す。now は秒。
  const VIDEO_EVENT_LOG=20,VIDEO_EVENT_MERGE=1,VIDEO_LAG=.2;
@@ -1156,7 +1169,7 @@
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

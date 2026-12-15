@@ -91,3 +91,19 @@ def test_stall_rejects_wrong_types_of_player_state_fields():
     for key, value in (('rate', 'fast'), ('ahead', -1), ('ready', 2.5), ('waits', True), ('paused', 1), ('elements', -1)):
         assert vd.row({'type': 'video_diag', 'at': AT, 'kind': 'stall', 'run': 'r1', 'clip': '腕組み→待機.mp4',
                        'seconds': 0.3, key: value}, CLIPS) is None, key
+
+
+def test_stall_keeps_trace_and_marks():
+    trace = [[-0.5, 1.2, 1.3, 4, 1.25, 4], [0, 1.3, 1.8, 2, 1.4, 2]]
+    marks = [[-0.8, 3, 0.512], [-0.05, 5, 1]]
+    row = vd.row({'type': 'video_diag', 'at': AT, 'kind': 'stall', 'run': 'r1', 'clip': '腕組み→待機.mp4',
+                  'seconds': 0.3, 'trace': trace, 'marks': marks}, CLIPS)
+    assert row['trace'] == trace and row['marks'] == marks
+
+
+def test_stall_rejects_wrong_trace_and_marks():
+    bad = [('trace', [[0, 1, 1, 4, 1, 'x']]), ('trace', [[0, 1]] * 1), ('trace', [[0, 1, 1, 4, 1, 4]] * 400),
+           ('marks', [[0, 3]]), ('marks', [[0, 3, float('nan')]]), ('marks', 'text'), ('trace', [[True, 1, 1, 4, 1, 4]])]
+    for key, value in bad:
+        assert vd.row({'type': 'video_diag', 'at': AT, 'kind': 'stall', 'run': 'r1', 'clip': '腕組み→待機.mp4',
+                       'seconds': 0.3, key: value}, CLIPS) is None, (key, value)
