@@ -37,8 +37,10 @@ function harness({man=manifest,clips=graph,record=false,delay=0,failImage=()=>fa
      };
      return {id,width:300,height:150,getContext:()=>ctx};
    }
-   const callbacks=new Map(),id='video:'+ ++counts.video;
+   const callbacks=new Map(),listeners=new Map(),id='video:'+ ++counts.video;
    const element={id,currentTime:0,readyState:2,seeking:false,paused:true,playbackRate:1,
+     addEventListener(type,fn){listeners.set(type,[...(listeners.get(type)??[]),fn]);},
+     fire(type){for(const fn of listeners.get(type)??[])fn({type,target:this});},
      play(){this.paused=false;return Promise.resolve();},
      pause(){this.paused=true;},
      removeAttribute(name){delete this[name];},load(){},

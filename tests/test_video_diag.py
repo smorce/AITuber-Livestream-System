@@ -77,3 +77,17 @@ def test_only_the_owner_tv_writes_diagnostics(tmp_path, monkeypatch):
                 assert owner.receive_json()['type'] == 'pong'
     rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
     assert rows == [{k: v for k, v in event.items() if k != 'type'}]
+
+
+def test_stall_keeps_player_state_fields():
+    fields = {'rate': 1.25, 'ahead': 0.4, 'ready': 2, 'network': 2, 'waits': 1, 'elements': 41,
+              'paused': False, 'dropped': 3, 'total': 120}
+    row = vd.row({'type': 'video_diag', 'at': AT, 'kind': 'stall', 'run': 'r1', 'clip': '腕組み→待機.mp4',
+                  'seconds': 0.3, **fields}, CLIPS)
+    assert row == {'at': AT, 'kind': 'stall', 'run': 'r1', 'clip': '腕組み→待機.mp4', 'seconds': 0.3, **fields}
+
+
+def test_stall_rejects_wrong_types_of_player_state_fields():
+    for key, value in (('rate', 'fast'), ('ahead', -1), ('ready', 2.5), ('waits', True), ('paused', 1), ('elements', -1)):
+        assert vd.row({'type': 'video_diag', 'at': AT, 'kind': 'stall', 'run': 'r1', 'clip': '腕組み→待機.mp4',
+                       'seconds': 0.3, key: value}, CLIPS) is None, key

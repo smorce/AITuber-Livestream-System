@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,stallProbe,bufferedAhead,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
 
  function loadImage(url){
@@ -85,7 +85,9 @@
    const first=!clip.elements;
    clip.elements??=[];
    if(!clip.elements[slot]){
-     clip.elements[slot]=Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src:clip.src});
+     const element=clip.elements[slot]=Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src:clip.src});
+     // 映っている再生器がデータ待ちになった回数（止まりの記録に添える）。
+     element.addEventListener('waiting',()=>{if(video.active===element)video.waits=(video.waits??0)+1;});
      // 初めて使う前に、全コマの口座標の平滑化を済ませる。
      if(first&&clip.frames?.length)mouthPoseAt(clip,0);
    }
@@ -290,14 +292,26 @@
      }
    }
    // 体の映像が止まっていたら、どこで何秒止まったかを残す（再現しにくい止まりを調べるため）。
+   const stalling=video.stall?.since!=null;
    video.stall=videoStall(video.stall,{now:performance.now()/1000,drawn,playing:!!state.plan&&!state.hold});
+   // 止まっている間の再生器の様子（最も悪いとき）と、最後にコマが描けてからの waiting の回数を数える
+   // （waiting は止まりに気づく前の描画の間に届くことがある。数え直しは記録の後）。
+   if(video.stall.since!=null){
+     if(!stalling)video.probe=null;
+     video.probe=stallProbe(video.probe,{rate:element.playbackRate,ready:element.readyState,ahead:bufferedAhead(element.buffered,element.currentTime),paused:element.paused});
+   }
    if(video.stall.ended&&stuckClip){
-     const record={seconds:+video.stall.ended.toFixed(3),file:stuckClip.file,stuckAt:+stuckAt.toFixed(3),next:clip.file,planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3),at:new Date().toISOString()};
+     const probe=video.probe,q=element.getVideoPlaybackQuality?.();
+     const record={seconds:+video.stall.ended.toFixed(3),file:stuckClip.file,stuckAt:+stuckAt.toFixed(3),next:clip.file,planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3),
+       rate:+probe.rate.toFixed(3),ready:probe.ready,ahead:+probe.ahead.toFixed(3),paused:probe.paused,waits:(video.waits??0)-video.stallWaits,network:element.networkState,
+       elements:video.graph.clips.reduce((n,c)=>n+(c.elements?.filter(Boolean).length??0),0),...(q&&{dropped:q.droppedVideoFrames,total:q.totalVideoFrames}),at:new Date().toISOString()};
      video.stalls=video.stalls?.slice(1-VIDEO_STALL_LOG)??[];
      video.stalls.push(record);
-     videoListener?.('stall',{clip:record.file,seconds:record.seconds,stuckAt:record.stuckAt,next:record.next,planned:record.planned,current:record.current},Date.now());
+     const {file,at,...fields}=record;
+     videoListener?.('stall',{clip:file,...fields},Date.now());
      console.warn('アバターの体の映像が止まりました',record);
    }
+   if(drawn)video.stallWaits=video.waits??0;
    if(!video.bodyFrame)return renderStill(character,state,'neutral','open');
    ctx.setTransform(1,0,0,1,0,0);
    ctx.drawImage(video.bodyFrame,0,0);

@@ -17,9 +17,10 @@ LIMIT = 5 * 1024 * 1024
 RUN = re.compile(r'[A-Za-z0-9_-]{1,64}')
 REASONS = {'ended', 'failed', 'cancelled'}
 MAX_CLIPS = 64
-# 異常の行に添えてよい数値（秒・コマ数）と、真偽・動画名。
-NUMBERS = {'stuckAt', 'current', 'planned', 'mediaTime'}
-COUNTS = {'dropped', 'total'}
+# 異常の行に添えてよい数値（秒・速さ）と個数（コマ数・再生器の状態・waiting の回数・再生器の数）、真偽・動画名。
+NUMBERS = {'stuckAt', 'current', 'planned', 'mediaTime', 'rate', 'ahead'}
+COUNTS = {'dropped', 'total', 'ready', 'network', 'waits', 'elements'}
+FLAGS = {'stalled', 'paused'}
 
 
 def _number(value, high):
@@ -50,7 +51,7 @@ def row(event, clips):
         out.update(clip=clip, seconds=seconds)
         for key, value in rest.items():
             ok = (key in NUMBERS and _number(value, 86400) or key in COUNTS and type(value) is int and 0 <= value < 10**9
-                  or key == 'stalled' and type(value) is bool or key == 'next' and value in clips)
+                  or key in FLAGS and type(value) is bool or key == 'next' and value in clips)
             if not ok:
                 return None
             out[key] = value
