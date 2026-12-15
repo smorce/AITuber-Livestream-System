@@ -98,6 +98,16 @@
    }
    return clip.elements[slot];
  }
+ // 追い出すときに映っていたので残した再生器は、映らなくなった時点で、そのクリップが loaded に無ければ手放す
+ // （そのままだと、そのクリップをまた使うまで読み込んだまま残る）。
+ function releaseStale(video,element){
+   if(!element)return;
+   const index=video.graph.clips.findIndex(c=>c.elements?.includes(element));
+   if(index<0||video.loaded.includes(index))return;
+   const c=video.graph.clips[index];
+   c.elements=c.elements.map(e=>e===element?undefined:e);
+   element.removeAttribute('src');element.load();
+ }
  function load(manifestUrl){
    if(!characters.has(manifestUrl))characters.set(manifestUrl,loadCharacter(manifestUrl).catch(error=>{characters.delete(manifestUrl);throw error;}));
    return characters.get(manifestUrl);
@@ -215,7 +225,9 @@
      // 切り替えで映らなくなった再生器の測りかけの seek は捨てる（後で描けたときに所要時間を長く測らないよう）。
      const left=seekTimes.get(video.active);
      if(left)left.start=null;
-     video.active?.pause();video.active=element;
+     const previous=video.active;
+     previous?.pause();video.active=element;
+     releaseStale(video,previous);
      if(Math.abs(element.currentTime-state.time)>VIDEO_SEEK||videoSkipsIn(clip,element.currentTime,state.time))element.currentTime=state.time;
      if(state.plan)preseek(video,state.plan,state.at);
    }
