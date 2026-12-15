@@ -92,7 +92,8 @@ function harness(){
  }
  const document=listenerTarget({hidden:false,createElement(){created++;return makeVideo('clip'+created,1);}});
  const windowTarget=listenerTarget({});
- const avatarPlayer={listen(){},noteGap(){},frameState(){return {};},render(){return {width:1,height:1,frameVersion:0};},blend(){},warm(){},catchingUp(){return false;},videoEvents(){return [];},load:async()=>({}),speech(){return {};}};
+ let listeners=0;
+ const avatarPlayer={listen(){listeners++;},noteGap(){},frameState(){return {};},render(){return {width:1,height:1,frameVersion:0};},blend(){},warm(){},catchingUp(){return false;},videoEvents(){return [];},load:async()=>({}),speech(){return {};}};
  const sandbox=vm.createContext({
    console,JSON,Math:Object.assign(Object.create(Math),{random:rng(7)}),Promise,Error,Set,Map,Number,String,Object,Array,URLSearchParams,queueMicrotask,
    location:{protocol:'http:',host:'tv.test',search:''},
@@ -158,6 +159,7 @@ function harness(){
      liveBlobURLs:blobURLs-revoked,
      connectedSources:sources.filter(s=>s.connected).length,
      openSockets:sockets.filter(s=>s.readyState===1).length,
+     diagListeners:listeners,
      snapshotArrays:(()=>{const s=tv.snapshot();return s.stalls.length+s.events.length;})(),
    };
  }
@@ -255,6 +257,7 @@ test('tv-controller：200 回の発話（取り消し・失敗・clear・再接�
  assert.equal(report.liveBlobURLs.max,0,'Blob URL を作らない');
  assert.equal(report.connectedSources.max,0,'待機に戻ったとき音声ソースは切断済み');
  assert.equal(report.openSockets.max,1,'開いた WebSocket は1つだけ');
+ assert.equal(report.diagListeners.max,1,'AITuberAvatarPlayer.listen(diag) は初期化時の1回だけ（診断は即送信でキューを持たない）');
  assert.ok(end.pendingTimeouts<=1,`最後に残った setTimeout ${end.pendingTimeouts}`);
 });
 
