@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeek,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
 
  function loadImage(url){
@@ -212,6 +212,9 @@
      // 前の動画が同じ発話の予定位置まで進んでいなかったら記録する（映像が飛んで見える原因を調べるため）。
      const lag=video.active?switchLag(video.planned,video.active.currentTime,state.plan):0;
      if(lag)noteVideo({type:'switch',clip:video.planned.file,next:clip.file,seconds:+lag.toFixed(3),planned:+video.planned.time.toFixed(3),current:+video.active.currentTime.toFixed(3)},video.active);
+     // 切り替えで映らなくなった再生器の測りかけの seek は捨てる（後で描けたときに所要時間を長く測らないよう）。
+     const left=seekTimes.get(video.active);
+     if(left)left.start=null;
      video.active?.pause();video.active=element;
      if(Math.abs(element.currentTime-state.time)>VIDEO_SEEK||videoSkipsIn(clip,element.currentTime,state.time))element.currentTime=state.time;
      if(state.plan)preseek(video,state.plan,state.at);
@@ -227,10 +230,16 @@
      // 音声後の待機への戻りで遅れたときは飛ばずに追いつく（homeReturn）。
      const drift=state.time-element.currentTime;
      // 使う範囲より前の止まったコマにいるなら、ずれが小さくても飛ぶ（前もって合わせられなかったとき）。
-     if(!element.seeking&&videoSeek(drift,{homing:state.homing,skips:videoSkipsIn(clip,element.currentTime,state.time)},VIDEO_SEEK)){
+     // drift 起因の seek は直近の所要時間ぶん先へ飛び、終えてから VIDEO_SEEK_COOLDOWN 秒は大きすぎない遅れなら飛ばない（videoSeekPlan）。
+     const seek=element.seeking?null:videoSeekPlan(drift,{homing:state.homing,skips:videoSkipsIn(clip,element.currentTime,state.time),time:state.time,clip,
+       cost:seekTimes.get(element)?.cost??null,since:seekSince(element)},VIDEO_SEEK,VIDEO_SEEK_COOLDOWN);
+     if(seek){
        // 同じ動画を流している途中の大きな補正だけを記録する（切り替え時の頭出し・止めている間は数えない）。
        if(Math.abs(drift)>VIDEO_SEEK)noteVideo({type:'seek',clip:clip.file,seconds:+Math.abs(drift).toFixed(3),planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3)},element);
-       element.currentTime=state.time;
+       element.currentTime=seek.time;
+       const times=seekTimes.get(element)??{cost:null,done:null};
+       times.start=performance.now()/1000;times.drift=seek.drift;
+       seekTimes.set(element,times);
      }
      const rate=state.rate*(1+Math.max(-VIDEO_CATCH,Math.min(VIDEO_CATCH,drift)));
      if(Math.abs(element.playbackRate-rate)>.01)element.playbackRate=rate;
@@ -246,6 +255,13 @@
      // 止まりの記録（stalls）は今までどおり currentTime の変化で見る。
      if(video.frameElement!==element||video.frameTime!==element.currentTime){
        drawn=true;
+       // 流している間の seek が済んで新しいコマを描けたら、所要時間と終えた時刻を残す。
+       const times=seekTimes.get(element);
+       if(times?.start!=null){
+         const now=performance.now()/1000;
+         times.cost=now-times.start;times.start=null;
+         if(times.drift)times.done=now;
+       }
        video.frameElement=element;video.frameTime=element.currentTime;video.frameClip=clip;
      }
      // 体の絵と口・あごの位置は、表示中のコマの時刻（shownTime）で同じコマにそろえる（currentTime はコマの間も進み、口が震える）。
@@ -341,6 +357,14 @@
  }
  // 流している動画が予定からこれ以上ずれたら、その位置へ飛ぶ（秒）。それより小さいずれは、速さを最大 VIDEO_CATCH の割合だけ変えて追いつく。
  const VIDEO_SEEK=.5,VIDEO_CATCH=.25,VIDEO_STALL_LOG=20;
+ // drift 起因の seek を終えてからこの秒数（performance.now 基準）は、ずれが 2*VIDEO_SEEK 以下なら飛ばない。
+ const VIDEO_SEEK_COOLDOWN=1;
+ // 再生器ごとの直近の seek：所要秒（cost）、測りかけの開始時刻（start）、drift 起因か（drift）、drift 起因の seek を終えた時刻（done）。
+ const seekTimes=new WeakMap();
+ function seekSince(element){
+   const done=seekTimes.get(element)?.done;
+   return done==null?null:performance.now()/1000-done;
+ }
  // 映像の乱れの記録（videoEventLog）。リロード後も同じタブで見られるよう sessionStorage に残す。
  // 書き込みは1秒にまとめ、保存できなくても再生は続ける。動画の名前・時刻・コマ数だけで、音声や文章は残さない。
  const VIDEO_EVENT_KEY='aituber.videoEvents';

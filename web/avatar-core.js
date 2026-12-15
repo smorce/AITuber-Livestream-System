@@ -1062,6 +1062,17 @@
  function videoSeek(drift,{homing,skips},limit){
    return !!skips||(Math.abs(drift)>limit&&!(homing&&drift>0));
  }
+ // 流している再生器をどこへ飛ばすか（飛ばないなら null）。time は予定の位置、cost はこの再生器の直近の seek の所要秒（未計測は null）、
+ // since は drift 起因の seek を終えてからの秒（まだなら null）。drift 起因の seek は所要時間ぶん先（[0, limit] に収め、out か duration まで）へ飛ぶ
+ // （飛ぶ間にも予定は進み、着いたときにまた limit ほど遅れて次の seek を呼ぶ連鎖を断つため）。終えてから cooldown 秒は、
+ // |drift|<=2*limit なら飛ばずに速さの補正で追う。skips の seek は従来どおり予定の位置へ（drift:false）。
+ function videoSeekPlan(drift,{homing,skips,time,clip,cost,since},limit,cooldown){
+   if(skips)return {time,drift:false};
+   if(!videoSeek(drift,{homing,skips:false},limit))return null;
+   if(since!=null&&since<cooldown&&Math.abs(drift)<=2*limit)return null;
+   const lead=Math.max(0,Math.min(limit,cost||0));
+   return {time:Math.max(time,Math.min(time+lead,clip?.out??clip?.duration??Infinity)),drift:true};
+ }
  // サーバーへ送る映像の記録の1行（server.py の video_diag）。at は発生時刻（UNIXミリ秒）。文章や音声は入れない。
  function videoDiag(kind,run,fields,now){
    const {type,...rest}=fields;
@@ -1135,7 +1146,7 @@
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
