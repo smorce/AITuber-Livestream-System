@@ -162,8 +162,8 @@ for(const live of [false,true]){
 
 test('スクリプトの ?v= は変更した js の分だけ上がっている',()=>{
  const tv=b.read(b.TV_HTML),index=b.read('web/index.html');
- assert.match(tv,/web\/avatar-core\.js\?v=44"/);
- assert.match(tv,/web\/avatar-player\.js\?v=33"/);
+ assert.match(tv,/web\/avatar-core\.js\?v=45"/);
+ assert.match(tv,/web\/avatar-player\.js\?v=34"/);
  assert.match(tv,/web\/tv-controller\.js\?v=19"/);
  assert.match(tv,/web\/playback-core\.js\?v=2"/);
  assert.match(index,/\/web\/chat-bridge\.js\?v=5"/);

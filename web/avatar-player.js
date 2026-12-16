@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,stallProbe,bufferedAhead,traceRows,markRows,TRACE_SPAN,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,planTimeAt,videoPreseeks,videoSkipsIn,videoStall,stallProbe,bufferedAhead,traceRows,markRows,TRACE_SPAN,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
  // 止まりの切り分けスイッチ（テレビのページが URL の ?probe= で入れる）。指定がなければ常に false。
  const probing=name=>!!globalThis.AITuberProbe?.has?.(name);
@@ -159,25 +159,28 @@
    if(state==='half'&&!eyes.half)state='closed';
    return eyes[state]?state:'open';
  }
- // 体の映像で今映っているコマの予定の時刻（表示コマの知らせの mediaTime。予定の時刻＝音声の位置＋lead）。
- // 見張りが無い・別の再生器のとき・知らせが来ていないときは null（呼び出し側は音声の位置を使う）。
- function displayedTime(video,shown,now){
-   const watch=video?.frameWatch;
-   if(!watch?.fresh||watch.element!==video.active)return null;
-   if(video.graph.clips[shown.clip]?.elements?.[shown.slot??0]!==watch.element)return null;
-   const time=shownTime(watch,watch.element,now,videoFrameTime);
-   return Number.isFinite(time)?time:null;
- }
- function frameState(item,position,now){
+// 体の映像で今映っているコマの時刻（表示コマの知らせの mediaTime。動画の中の秒で、予定の時刻とは別の物差し）。
+// 見張りが無い・別の再生器のとき・知らせが来ていないときは null（呼び出し側は音声の位置を使う）。
+function displayedTime(video,shown,now){
+  const watch=video?.frameWatch;
+  if(!watch?.fresh||watch.element!==video.active)return null;
+  if(video.graph.clips[shown.clip]?.elements?.[shown.slot??0]!==watch.element)return null;
+  const time=shownTime(watch,watch.element,now,videoFrameTime);
+  return Number.isFinite(time)?time:null;
+}
+function frameState(item,position,now){
    const speech=item.speech,playing=speech&&Number.isFinite(position)&&position<speech.duration;
    const video=item.character.video;
    // 体の映像の予定（予定の時刻は position+lead）。口は音声の時計ではなく、実際に映っているコマに合わせる。
-   const shown=video&&speech?videoAt(speech.plan,position+speech.lead):null;
-   const mouthAt=shown&&!shown.hold&&Number.isFinite(position)?displayedTime(video,shown,now):null;
-   // 映っているコマが音声より先なら音声の位置まで（口を音より先に出さない）。
-   const {opening,mouth,previousMouth,mouthMix,jaw}=mouthState(speech,mouthAt==null?position:Math.min(position,mouthAt-speech.lead));
+   const at=video&&speech?position+speech.lead:null;
+   const shown=at==null?null:videoAt(speech.plan,at);
+   // 表示コマの知らせ（mediaTime）は動画の中の秒なので、予定の時刻（音声の位置＋lead）に直してから使う。
+   const shownAt=shown&&!shown.hold&&Number.isFinite(position)?displayedTime(video,shown,now):null;
+   const mouthAt=shownAt==null?null:planTimeAt(shown,at,shownAt);
+   // 映っているコマが音声より先なら音声の位置まで（口を音より先に出さない）。音声が終わったら口は閉じる。
+   const mouthTime=!speech||mouthAt==null||position>=speech.duration?position:Math.min(position,mouthAt-speech.lead);
+   const {opening,mouth,previousMouth,mouthMix,jaw}=mouthState(speech,mouthTime);
    if(video){
-     const at=speech?position+speech.lead:null;
      // あごは口の開きに合わせ、胸の呼吸は予定の始めから終わりまで（両端で0）。
      const breath=speech&&Number.isFinite(position)?videoBreath(position+speech.lead,speech.plan[speech.plan.length-1].end):0;
      const home=speech&&Number.isFinite(position)?homeReturn(video.graph,speech.plan,at,position>=speech.duration):null;

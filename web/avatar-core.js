@@ -1111,17 +1111,24 @@
  function planClips(graph,plan){
    return [...new Set((plan??[]).map(s=>graph?.clips?.[s.clip]?.file).filter(Boolean))];
  }
- // 予定の時刻 t に出す動画と、その中の時刻・速さ。
- function videoAt(segments,t){
-   let s;
-   for(let i=0;i<segments.length;i++)if(t<segments[i].end){s=segments[i];break;}
-   s=s||segments[segments.length-1];
-   const rate=s.rate??1;
-   if(s.ease){const {time,rate:now}=easedAt(s,Math.max(0,Math.min(t,s.end)-s.start));return {clip:s.clip,slot:s.slot??0,time:s.offset+time,hold:false,rate:now};}
-   return {clip:s.clip,slot:s.slot??0,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
- }
- // 加減速する区間の、始めから u 秒の時点の速さと、それまでに進んだ動画の中の秒（速さの積分）。
- function easedAt(s,u){
+// 予定の時刻 t に出す動画と、その中の時刻・速さ。
+function videoAt(segments,t){
+  let s;
+  for(let i=0;i<segments.length;i++)if(t<segments[i].end){s=segments[i];break;}
+  s=s||segments[segments.length-1];
+  const rate=s.rate??1;
+  if(s.ease){const {time,rate:now}=easedAt(s,Math.max(0,Math.min(t,s.end)-s.start));return {clip:s.clip,slot:s.slot??0,time:s.offset+time,hold:false,rate:now};}
+  return {clip:s.clip,slot:s.slot??0,time:s.hold?s.offset:s.offset+Math.max(0,Math.min(t,s.end)-s.start)*rate,hold:!!s.hold,rate};
+}
+// 表示中のコマ（動画の中の時刻 time）が、予定のどの瞬間のコマか（予定の時刻）。
+// 予定の時刻 at のときのコマは動画の中の時刻 shown.time なので、その差をその瞬間の速さで予定の秒に直して引く
+// （コマ1つ分の差なので、加減速の区間でも誤差は無視できる）。予定の時刻の物差しは「音声の位置＋lead」。
+function planTimeAt(shown,at,time){
+  const rate=shown?.rate??1;
+  return at-(shown.time-time)/(rate>0?rate:1);
+}
+// 加減速する区間の、始めから u 秒の時点の速さと、それまでに進んだ動画の中の秒（速さの積分）。
+function easedAt(s,u){
    const {from,to,time:a}=s.ease,rate=s.rate,length=s.end-s.start,head=(from+rate)/2*a;
    if(u<a)return {rate:from+(rate-from)*u/a,time:from*u+(rate-from)*u*u/(2*a)};
    if(u<=length-a)return {rate,time:head+rate*(u-a)};
@@ -1175,7 +1182,7 @@
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,planTimeAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
