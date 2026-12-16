@@ -1042,17 +1042,23 @@
  // 絵が進まない止まりは、既存の stalls・seek では見つからない。watch={mediaTime,at,seen,reported}：最後に知らされたコマの時刻と
  // その時刻（秒）、この再生器で知らせが来たことがあるか（非対応・描かれない再生器では知らせない）、知らせ済みの遅れ。
  // 遅れが FRAME_LAG 秒に達したときと、そこから FRAME_LAG_STEP 秒悪化するごとに lag を返す。stalled は知らせが止まっているとき。
- const FRAME_LAG=.2,FRAME_LAG_STEP=.5;
+ const FRAME_LAG=.2,FRAME_LAG_STEP=.5,FRAME_READ_INTERVAL=.05;
  // 体の絵と口の位置に使う動画の時刻。見張り中の再生器（watch.element）に、見張りを始めてから表示コマの知らせ（fresh）が
  // 来ていて、FRAME_LAG 秒以内に新しい知らせがあればそのコマの時刻（mediaTime）。それ以外（非対応・止めている間・
  // シークや切り替えの直後）は currentTime。
  // 知らせが FRAME_LAG 秒より長く止まったのに再生時刻だけ進むときは、絵が止まったまま口だけ動かないよう、
- // readFrame（videoFrameTime）で実際に描かれるコマの時刻を読む（このときだけ読む。読めなければ currentTime）。
+ // readFrame（videoFrameTime）で実際に描かれるコマの時刻を読む。通知が途切れている間だけ50ms間隔で再確認し、
+ // その間は体と口座標に同じ時刻を使う。読めなければ currentTime。
  function shownTime(watch,element,now,readFrame){
    if(!watch||watch.element!==element||!watch.fresh)return element.currentTime;
    if(now-watch.at<=FRAME_LAG)return watch.mediaTime;
-   const frame=element.currentTime>watch.mediaTime?readFrame?.(element):null;
-   return Number.isFinite(frame)?frame:element.currentTime;
+   const current=element.currentTime;
+   if(current<=watch.mediaTime||!readFrame)return current;
+   if(watch.readAt==null||now-watch.readAt>=FRAME_READ_INTERVAL){
+     watch.readAt=now;
+     watch.readTime=readFrame(element);
+   }
+   return Number.isFinite(watch.readTime)?watch.readTime:current;
  }
  // 再生器に今ある絵のコマの時刻（秒）。VideoFrame がない・読めないときは null。作った VideoFrame は必ず閉じる。
  function videoFrameTime(element,Frame=globalThis.VideoFrame){

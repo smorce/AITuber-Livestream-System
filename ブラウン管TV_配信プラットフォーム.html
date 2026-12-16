@@ -53,6 +53,10 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;height:15
 .xyz-steps .btn{min-height:32px}
 .debug-nudge{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;max-width:200px;margin:10px auto}
 .debug-nudge .btn{min-height:34px;padding:6px}
+/* 切り分け用（?probe=shadow）：画面全体の影のフィルターを外す。指定がなければ従来の見た目のまま。
+   .tv-frame の filter は render() がインラインで入れるため !important で打ち消す。 */
+.probe-noshadow .tv{filter:none}
+.probe-noshadow .tv-frame{filter:none!important}
 </style>
 </head>
 <body>
@@ -145,6 +149,15 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;height:15
 <script>
 const INITIAL_FRAME='ブラウン管TVの枠.png';
 const INITIAL_VIDEO='待機A：髪に触れて微笑むロゼ.mp4';
+// 止まりの切り分けスイッチ。URL に ?probe=crt,shadow,rvfc を付けたときだけ働く
+// （1つずつでも、組み合わせてもよい）。tv-controller.js と avatar-player.js も
+// 同じ一覧を見る（tick・idle は tv-controller、rvfc は avatar-player も止める）。
+window.AITuberProbe=new Set((new URLSearchParams(location.search).get('probe')||'').split(',').map(s=>s.trim()).filter(Boolean));
+// ?probe=shadow：画面全体の影（.tv と枠の drop-shadow）を外す。見た目だけの切り分け。
+function applyProbe(){
+  if(globalThis.AITuberProbe?.has?.('shadow'))document.documentElement.classList.add('probe-noshadow');
+}
+applyProbe();
 const defaults={x:10,y:-149,scale:100,rotate:0,opacity:100,brightness:100,contrast:100,curvature:5,fillFeather:6,edgeSeam:3,vignette:38,corners:28,scan:0,scanDensity:3,depth:20,blur:5,focusX:50,focusY:36,focusRadius:37,reflection:14,frameBlur:0,grain:11,grainSize:2,grainMotion:35};
 let state={...defaults}, mediaURL=null, frameURL=null, isVideo=true;
 // アイドリングと発話で独立した表示位置・拡大率・回転を保持する。
@@ -219,25 +232,30 @@ function createVideoFrameTracker(){
  }
  function reset(video,entry){
    if(entry.callbackId!==undefined)video.cancelVideoFrameCallback?.(entry.callbackId);
-   const fallback=typeof video.requestVideoFrameCallback!=='function';
+   // ?probe=rvfc：表示コマの知らせ（rVFC）を受け取らない。従来の非対応端末と同じく currentTime で代える。
+   const fallback=globalThis.AITuberProbe?.has?.('rvfc')||typeof video.requestVideoFrameCallback!=='function';
    const source={url:video.src};
    entry.state=updatePlayback({fallback,presentedFrames:null,playingSince:null,revision:{},source},video,performance.now());
    entry.callbackId=undefined;
    if(fallback)return;
-   // 読み込み前のコールバックが遅れて届いても、新しいソースの状態には反映しない。
-   function onFrame(now,metadata){
+   entry.onFrame=(now,metadata)=>{
+     // 読み込み前のコールバックが遅れて届いても、新しいソースには反映しない。
      if(entry.state.source!==source||entry.state.fallback)return;
+     entry.callbackId=undefined;
      const first=entry.state.presentedFrames===null;
      entry.state.presentedFrames=metadata.presentedFrames;
-     entry.callbackId=video.requestVideoFrameCallback(onFrame);
      const t=first?pendingTransition:null;
      if(t?.to===video&&t.source===source){
        // 初回通知の猶予を解除する。表示は従来どおり描画時に確定する。
        delete t.firstFrameDeadline;
        t.recheckDeadline?.();
      }
-   }
-   entry.callbackId=video.requestVideoFrameCallback(onFrame);
+   };
+   if(pendingTransition?.to===video)requestFrame(video,entry);
+ }
+ // 表示中と切り替え先だけ、描画側から次の通知を1つ予約する。通知だけで回り続けない。
+ function requestFrame(video,entry){
+   if(!entry.state.fallback&&entry.callbackId===undefined)entry.callbackId=video.requestVideoFrameCallback(entry.onFrame);
  }
  function observe(video){
    let entry=entries.get(video);
@@ -263,6 +281,7 @@ function createVideoFrameTracker(){
      entry.callbackId=undefined;
    }
    entry.state=state;
+   requestFrame(video,entry);
    return state;
  }
  return {observe,sample,frameKey,shouldUploadVideoFrame,fallbackMs};
@@ -565,7 +584,8 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
 // WebGLで動画/画像のピクセルを球面ワープさせる。TVの装飾枠は別レイヤーのまま。
 (function initCRT(){
  const canvas=$('crtCanvas');
- const gl=canvas.getContext('webgl',{alpha:true,antialias:true,premultipliedAlpha:false}) || canvas.getContext('experimental-webgl',{alpha:true,antialias:true});
+ // 全画面四角形には輪郭がない。MSAA のサンプルと解決用の面を作らない。
+ const gl=canvas.getContext('webgl',{alpha:true,antialias:false,premultipliedAlpha:false}) || canvas.getContext('experimental-webgl',{alpha:true,antialias:false});
  if(!gl){
    canvas.style.display='none';video.style.display='block';
    $('status').textContent='WebGL非対応：通常表示モード';
@@ -597,8 +617,7 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
  uniform float reflection;
  uniform float grain;
  uniform float grainSize;
- uniform float grainMotion;
- uniform float frameTime;
+ uniform float grainStep;
  float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453123);}
  void main(){
    vec2 centered=(v-0.5)*2.0;
@@ -620,22 +639,6 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
    float sourceAspect=sourceSize.x/max(sourceSize.y,1.0);
    if(sourceAspect>targetAspect){srcUV.x=(srcUV.x-0.5)*(targetAspect/sourceAspect)+0.5;}
    else {srcUV.y=(srcUV.y-0.5)*(sourceAspect/targetAspect)+0.5;}
-   // 擬似被写界深度：ピント中心はシャープ、外側へ滑らかにボケる。
-   // 重み付き9タップで動画にもリアルタイム適用。
-   float focusDist=length((v-focus)*vec2(resolution.x/max(resolution.y,1.0),1.0));
-   float nearFocus=focusRadius*0.006;
-   float blurMask=smoothstep(nearFocus,nearFocus+0.55,focusDist)*depth;
-   vec2 sampleUv=vec2(srcUV.x,1.0-srcUV.y);
-   vec2 stepUv=(blur*blurMask)*vec2(1.0/max(sourceSize.x,1.0),1.0/max(sourceSize.y,1.0));
-   vec4 pixel=texture2D(tex,clamp(sampleUv,0.0,1.0))*0.28;
-   pixel+=texture2D(tex,clamp(sampleUv+vec2(stepUv.x,0.0),0.0,1.0))*0.12;
-   pixel+=texture2D(tex,clamp(sampleUv-vec2(stepUv.x,0.0),0.0,1.0))*0.12;
-   pixel+=texture2D(tex,clamp(sampleUv+vec2(0.0,stepUv.y),0.0,1.0))*0.12;
-   pixel+=texture2D(tex,clamp(sampleUv-vec2(0.0,stepUv.y),0.0,1.0))*0.12;
-   pixel+=texture2D(tex,clamp(sampleUv+stepUv,0.0,1.0))*0.06;
-   pixel+=texture2D(tex,clamp(sampleUv-stepUv,0.0,1.0))*0.06;
-   pixel+=texture2D(tex,clamp(sampleUv+vec2(stepUv.x,-stepUv.y),0.0,1.0))*0.06;
-   pixel+=texture2D(tex,clamp(sampleUv+vec2(-stepUv.x,stepUv.y),0.0,1.0))*0.06;
    // ソース画像にない領域は黒にせず、指定したニュートラルな白で補完。
    // 正方形動画を湾曲させても四辺に黒い帯を出さない。
    // ソースの境界を数pxぼかして、硬い直線の継ぎ目を目立たせない。
@@ -644,10 +647,30 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
    // 映像の内側では100%映像色にする（境界に白い棒を作らない）。
    // 画像外のごく狭い領域だけ、端のクランプ色からRGB(250,250,252)へ遷移。
    float videoWeight=smoothstep(-2.0*feather,-0.005*feather,sourceInside);
-   vec3 imageCol=(pixel.rgb-0.5)*contrast+0.5;
-   imageCol*=brightness;
-   vec3 fillCol=vec3(250.0,250.0,252.0)/255.0;
-   vec3 col=mix(fillCol,imageCol,videoWeight);
+   vec3 col=vec3(250.0,250.0,252.0)/255.0;
+   // 補完色だけの画素はサンプル不要。ボケ幅0なら9タップは同じ位置（重みの和は1）。
+   if(videoWeight>0.0){
+     float focusDist=length((v-focus)*vec2(targetAspect,1.0));
+     float nearFocus=focusRadius*0.006;
+     float blurWidth=blur*(smoothstep(nearFocus,nearFocus+0.55,focusDist)*depth);
+     vec2 sampleUv=vec2(srcUV.x,1.0-srcUV.y);
+     vec3 pixel=texture2D(tex,sampleUv).rgb;
+     if(blurWidth>0.0){
+       // テクスチャは CLAMP_TO_EDGE。ボケがある画素では従来と同じ9タップ。
+       vec2 stepUv=blurWidth*vec2(1.0/max(sourceSize.x,1.0),1.0/max(sourceSize.y,1.0));
+       pixel*=0.28;
+       pixel+=texture2D(tex,sampleUv+vec2(stepUv.x,0.0)).rgb*0.12;
+       pixel+=texture2D(tex,sampleUv-vec2(stepUv.x,0.0)).rgb*0.12;
+       pixel+=texture2D(tex,sampleUv+vec2(0.0,stepUv.y)).rgb*0.12;
+       pixel+=texture2D(tex,sampleUv-vec2(0.0,stepUv.y)).rgb*0.12;
+       pixel+=texture2D(tex,sampleUv+stepUv).rgb*0.06;
+       pixel+=texture2D(tex,sampleUv-stepUv).rgb*0.06;
+       pixel+=texture2D(tex,sampleUv+vec2(stepUv.x,-stepUv.y)).rgb*0.06;
+       pixel+=texture2D(tex,sampleUv+vec2(-stepUv.x,stepUv.y)).rgb*0.06;
+     }
+     vec3 imageCol=((pixel-0.5)*contrast+0.5)*brightness;
+     col=mix(col,imageCol,videoWeight);
+   }
    // 楕円ヴィネット: 中央はクリア、縁へ向かって滑らかに暗く。
    float radial=length(centered*vec2(0.87,0.95));
    float shade=smoothstep(0.30,1.48,radial);
@@ -656,24 +679,42 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
    float cornerMask=smoothstep(0.25,0.98,abs(centered.x))*smoothstep(0.20,0.98,abs(centered.y));
    col*=1.0-corners*0.90*cornerMask;
    // 走査線は明示的に0なら完全OFF。デバイス解像度に依存しない論理密度。
-   float scanPhase=fract(v.y*resolution.y/max(1.0,scanDensity));
-   float line=1.0-smoothstep(0.50,0.93,scanPhase);
-   col*=1.0-scan*0.62*(1.0-line);
+   if(scan>0.0){
+     float scanPhase=fract(v.y*resolution.y/max(1.0,scanDensity));
+     float line=1.0-smoothstep(0.50,0.93,scanPhase);
+     col*=1.0-scan*0.62*(1.0-line);
+   }
    // ガラスの柔らかな反射。明るい半透明の帯と上部の広いハイライト。
-   float glint=exp(-pow((v.y-(0.86-0.10*v.x))*8.0,2.0))*smoothstep(0.0,0.25,v.x)*(1.0-smoothstep(0.76,1.0,v.x));
-   float glassBloom=exp(-pow(length((v-vec2(0.23,0.86))*vec2(1.5,1.0))*4.0,2.0));
-   col+=reflection*(0.13*glint+0.12*glassBloom)*vec3(0.83,0.92,1.0);
-   // 微細なモノクログレイン。動き0で静止、100で毎フレーム変化。
-   float timeStep=floor(frameTime*12.0*grainMotion+0.001);
-   vec2 grainCell=floor(gl_FragCoord.xy/max(grainSize,1.0));
-   float noise=hash(grainCell+vec2(timeStep*17.23,timeStep*7.31))-0.5;
-   col+=noise*grain*0.30;
+   if(reflection>0.0){
+     float band=(v.y-(0.86-0.10*v.x))*8.0;
+     float glint=exp(-band*band)*smoothstep(0.0,0.25,v.x)*(1.0-smoothstep(0.76,1.0,v.x));
+     vec2 bloom=(v-vec2(0.23,0.86))*vec2(6.0,4.0);
+     float glassBloom=exp(-dot(bloom,bloom));
+     col+=reflection*(0.13*glint+0.12*glassBloom)*vec3(0.83,0.92,1.0);
+   }
+   // 微細なモノクログレイン。動き0で静止、100で毎秒12段階。
+   if(grain>0.0){
+     vec2 grainCell=floor(gl_FragCoord.xy/max(grainSize,1.0));
+     float noise=hash(grainCell+vec2(grainStep*17.23,grainStep*7.31))-0.5;
+     col+=noise*grain*0.30;
+   }
    // ハードな外側判定をしないため、どの湾曲強度でも縁に段差が出ない。
-   gl_FragColor=vec4(clamp(col,0.0,1.0),opacity*hasImage);
+   // 透明黒への従来の SRC_ALPHA ブレンド結果を直接書く。全画面の clear と blend は不要。
+   float alpha=opacity*hasImage;
+   gl_FragColor=vec4(clamp(col,0.0,1.0)*alpha,alpha*alpha);
  }`;
  function compile(type,src){let s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;}
+ // ?probe=crt：効果なしで1回だけ色を読む（湾曲・ぼかし・ヴィネット・走査線・反射・グレインをしない）。
+ // テクスチャの転送と画面の大きさは従来のままなので、シェーダーの手間だけを切り分けられる。
+ const plainFrag=`precision highp float;
+ varying vec2 v;
+ uniform sampler2D tex;
+ uniform float opacity;
+ uniform float hasImage;
+ void main(){float alpha=opacity*hasImage;gl_FragColor=vec4(texture2D(tex,vec2(v.x,1.0-v.y)).rgb*alpha,alpha*alpha);}`;
+ const plain=globalThis.AITuberProbe?.has?.('crt');
  let program;
- try{program=gl.createProgram();gl.attachShader(program,compile(gl.VERTEX_SHADER,vert));gl.attachShader(program,compile(gl.FRAGMENT_SHADER,frag));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));}
+ try{program=gl.createProgram();gl.attachShader(program,compile(gl.VERTEX_SHADER,vert));gl.attachShader(program,compile(gl.FRAGMENT_SHADER,plain?plainFrag:frag));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));}
  catch(err){console.error('CRT WebGL:',err);canvas.style.display='none';video.style.display='block';return;}
  gl.useProgram(program);
  const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
@@ -681,12 +722,12 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
  const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([0,0,0,255]));
- const uni={};for(const key of ['tex','resolution','sourceSize','offset','zoom','rotation','curvature','fillFeather','edgeSeam','vignette','corners','scan','scanDensity','opacity','brightness','contrast','hasImage','depth','blur','focus','focusRadius','reflection','grain','grainSize','grainMotion','frameTime'])uni[key]=gl.getUniformLocation(program,key);
- gl.uniform1i(uni.tex,0);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+ const uni={};for(const key of ['tex','resolution','sourceSize','offset','zoom','rotation','curvature','fillFeather','vignette','corners','scan','scanDensity','opacity','brightness','contrast','hasImage','depth','blur','focus','focusRadius','reflection','grain','grainSize','grainStep'])uni[key]=gl.getUniformLocation(program,key);
+ gl.uniform1i(uni.tex,0);
  let lastSource=null,lastTime=-1,hasValidFrame=false,lastMediaGeneration=mediaGeneration,lastWidth=16,lastHeight=9;
+ let needsDraw=true;
  const lastVideoFrame={};
- for(const clip of videos)videoFrames.observe(clip);
- let observedVideos=videos.length;
+ if(isVideo)videoFrames.sample(video,performance.now());
  // canvas の表示寸法は ResizeObserver の通知で覚えておき、毎コマの getBoundingClientRect（レイアウトの強制）をしない。
  // canvas には枠・余白・祖先の transform がないため、contentRect と getBoundingClientRect の寸法は同じ。
  let rect=canvas.getBoundingClientRect();
@@ -694,16 +735,15 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
  observer?.observe(canvas);
  // uniform は同じプログラムを使い続けるため、前回と同じ値なら設定し直さない。
  const uniformValues={};
- function set1(key,x){if(uniformValues[key]!==x){uniformValues[key]=x;gl.uniform1f(uni[key],x);}}
- function set2(key,x,y){const old=uniformValues[key];if(!old||old[0]!==x||old[1]!==y){uniformValues[key]=[x,y];gl.uniform2f(uni[key],x,y);}}
+ function set1(key,x){if(uni[key]!==null&&uniformValues[key]!==x){uniformValues[key]=x;gl.uniform1f(uni[key],x);needsDraw=true;}}
+ function set2(key,x,y){const old=uniformValues[key];if(uni[key]!==null&&(!old||old[0]!==x||old[1]!==y)){uniformValues[key]=[x,y];gl.uniform2f(uni[key],x,y);needsDraw=true;}}
  function tick(){
    requestAnimationFrame(tick);
-   // コントローラーが後から追加した待機動画も監視する。
-   while(observedVideos<videos.length)videoFrames.observe(videos[observedVideos++]);
    if(!observer)rect=canvas.getBoundingClientRect();
    if(rect.width<1||rect.height<1)return;
-   const dpr=Math.min(window.devicePixelRatio||1,2);const w=Math.round(rect.width*dpr),h=Math.round(rect.height*dpr);
-   if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);}
+   // ?probe=size：画面の描画の解像度を従来の2倍までではなく1倍に固定する（塗る画素が1/4になる）。
+   const dpr=Math.min(window.devicePixelRatio||1,globalThis.AITuberProbe?.has?.('size')?1:2);const w=Math.round(rect.width*dpr),h=Math.round(rect.height*dpr);
+   if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);needsDraw=true;}
    if(lastMediaGeneration!==mediaGeneration){
      // 別素材への切り替えのみ前フレームを破棄。ループによる一時的な未デコード状態では維持。
      lastMediaGeneration=mediaGeneration;
@@ -720,12 +760,14 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
    const frame=!avatar&&isVideo?videoFrames.sample(displayedVideo,performance.now()):null;
    // 静止画は同じ画像なら中身も同じなので、画像の URL が変わったときだけ転送する。
    const frameTime=frame?videoFrames.frameKey(frame,displayedVideo):avatar?avatar.frameVersion:still.currentSrc||still.src;
-   if(ready&&(lastSource!==src||(frame
-     ? sw!==lastWidth||sh!==lastHeight||videoFrames.shouldUploadVideoFrame(frame,frameTime,lastVideoFrame)
-     : frameTime!==lastTime))){
+   if(ready&&(lastSource!==src||sw!==lastWidth||sh!==lastHeight||(frame
+     ? videoFrames.shouldUploadVideoFrame(frame,frameTime,lastVideoFrame):frameTime!==lastTime))){
        try{
-         gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);
+         // 合成 canvas の同寸法フレームでは領域を再定義しない。動画の直接転送経路は従来どおり。
+         if(avatar&&hasValidFrame&&sw===lastWidth&&sh===lastHeight)gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,src);
+         else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,src);
          lastSource=src;lastTime=frameTime;lastWidth=sw;lastHeight=sh;hasValidFrame=true;
+         needsDraw=true;
          if(frame){
            lastVideoFrame.revision=frame.revision;
            lastVideoFrame.fallback=frame.fallback;
@@ -733,7 +775,6 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
          }
        }catch(e){console.warn('映像テクスチャの更新エラー',e);}
    }
-   gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
    set2('resolution',w,h);
    set2('sourceSize',lastWidth,lastHeight);
    set2('offset',state.x/spec.x,state.y/spec.y);
@@ -746,12 +787,14 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
    set1('focusRadius',state.focusRadius/100);
    set1('reflection',state.reflection/100);
    set1('grain',state.grain/100);set1('grainSize',state.grainSize);
-   set1('grainMotion',state.grainMotion/100);
-   set1('frameTime',performance.now()/1000);
+   // 元のグレインの時刻式。模様が切り替わったときだけ渡す（初期値は毎秒4.2段階）。
+   if(!plain)set1('grainStep',state.grain&&state.grainMotion?Math.floor(performance.now()/1000*12*(state.grainMotion/100)+.001):0);
    // loop境界ではHTMLVideoElement.readyStateが一瞬落ちることがある。
    // readyに直接連動して透明化すると下地の白がフラッシュするため、
    // WebGLテクスチャにある最後の正常なフレームをそのまま表示する。
-   set1('hasImage',hasValidFrame?1:0);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+   set1('hasImage',hasValidFrame?1:0);
+   // rAF と口パク・切り替え判定は毎回。前回と同じ画面なら合成済みの絵をそのまま表示する。
+   if(needsDraw){gl.drawArrays(gl.TRIANGLE_STRIP,0,4);needsDraw=false;}
  }
  requestAnimationFrame(tick);
 })();
@@ -759,7 +802,7 @@ $('loadBtn').onclick=()=>$('settingsFile').click();$('settingsFile').onchange=as
 syncVideoSettings();updateSpeechUI();render();
 </script>
 <script src="web/playback-core.js?v=2"></script>
-<script src="web/avatar-core.js?v=43"></script>
-<script src="web/avatar-player.js?v=31"></script>
-<script src="web/tv-controller.js?v=18"></script>
+<script src="web/avatar-core.js?v=44"></script>
+<script src="web/avatar-player.js?v=33"></script>
+<script src="web/tv-controller.js?v=19"></script>
 </body></html>

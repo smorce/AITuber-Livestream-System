@@ -52,11 +52,19 @@ test('同じ絵の口の形（ロゼの い・う・お・半分）は、あご�
 test('表示の知らせが止まって再生時刻だけ進むときは、実際に描かれるコマ（VideoFrame）の時刻に合わせる',()=>{
  const {shownTime,FRAME_LAG}=require('../web/avatar-core.js');
  const element={currentTime:2},watch={element,mediaTime:1.5,at:10,fresh:true},late=10+FRAME_LAG+.01;
- let reads=0;const read=()=>{reads++;return 1.52;};
+ let reads=0,actual=1.52;const read=()=>{reads++;return actual;};
+ assert.equal(shownTime(watch,element,10.05,read),1.5);assert.equal(reads,0);
  assert.equal(shownTime(watch,element,late,read),1.52);
- // 通常（知らせが新しい）は読まない。読めない・再生時刻が進んでいないときは今までどおり currentTime。
- assert.equal(shownTime(watch,element,10.05,read),1.5);assert.equal(reads,1);
- assert.equal(shownTime(watch,element,late,()=>null),2);
+ actual=1.56;
+ assert.equal(shownTime(watch,element,late+.01,read),1.52);assert.equal(reads,1);
+ assert.equal(shownTime(watch,element,late+.051,read),1.56);assert.equal(reads,2);
+ // 読めないときは currentTime（失敗した読み取りも連打しない）。
+ assert.equal(shownTime(watch,element,late+.11,()=>{reads++;return null;}),2);
+ element.currentTime=2.01;
+ assert.equal(shownTime(watch,element,late+.12,read),2.01);assert.equal(reads,3);
+ // 通知が復帰したらキャッシュを使わず即座に合わせる。
+ watch.at=late+.12;watch.mediaTime=1.99;
+ assert.equal(shownTime(watch,element,late+.13,read),1.99);assert.equal(reads,3);
  assert.equal(shownTime(watch,{currentTime:1.5},late,read),1.5);
  assert.equal(shownTime({...watch,element:{currentTime:1.4}},{currentTime:1.4},late,read),1.4);
 });

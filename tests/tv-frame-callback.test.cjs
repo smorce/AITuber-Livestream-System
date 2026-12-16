@@ -79,12 +79,40 @@ function speechTransitionHarness({rvfc=true,deadlineRoute='both'}={}){
  };
 }
 
-test('60fps の動画は96回描画しても60回だけ転送する',()=>{
+test('60fps の動画は96回の rAF で60回だけ転送し、グレインだけが変わるコマも描画する',()=>{
  const c=crtHarness({frameMs:1000/96,videoFps:60});
  c.frame(96);
- assert.equal(c.counts.draw,96);
+ assert.equal(c.counts.draw,62);
  assert.equal(c.uploads.length,60);
  assert.equal(c.idle.pendingFrameCallbacks().length,1);
+});
+
+test('96fps の入力では全96コマが転送・描画される',()=>{
+ const c=crtHarness({frameMs:1000/96,videoFps:96});
+ c.frame(96);
+ assert.equal(c.counts.draw,96);
+ assert.equal(c.uploads.length,96);
+});
+
+test('表示中・切り替え先以外は監視せず、通知を受けただけでは再予約しない',()=>{
+ const c=crtHarness({videoFrameCallback:true});
+ const next=c.video('next',3),unused=c.video('unused',3);
+ c.ctx.videos.push(next,unused);
+ c.frame();
+ assert.equal(c.idle.pendingFrameCallbacks().length,1);
+ assert.equal(next.pendingFrameCallbacks().length,0);
+ assert.equal(unused.pendingFrameCallbacks().length,0);
+ c.ctx.switchVideo(next);
+ assert.equal(next.pendingFrameCallbacks().length,1);
+ next.present(1);
+ c.idle.present(1);
+ assert.equal(next.pendingFrameCallbacks().length,0);
+ assert.equal(c.idle.pendingFrameCallbacks().length,0);
+ c.frame();
+ assert.equal(c.ctx.video,next);
+ assert.equal(next.pendingFrameCallbacks().length,1);
+ assert.equal(c.idle.pendingFrameCallbacks().length,0);
+ assert.equal(unused.pendingFrameCallbacks().length,0);
 });
 
 test('rVFC 非対応では再生時刻が変わったときに転送する',()=>{
@@ -166,10 +194,9 @@ test('シーク完了・表示動画の切り替え・動画寸法の変化で�
  assert.equal(c.uploads.length,3);
  const next=c.video('next',3);
  c.ctx.videos.push(next);
+ c.ctx.video=next;
  c.frame();
  assert.equal(next.pendingFrameCallbacks().length,1);
- next.present(1);
- c.ctx.video=next;
  c.frame(2);
  assert.equal(c.uploads.length,4);
  assert.equal(c.uploads.at(-1)[1],'next');

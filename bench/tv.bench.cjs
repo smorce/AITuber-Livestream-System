@@ -94,7 +94,7 @@ function fakeClock(){
 const drain=()=>new Promise(resolve=>setImmediate(resolve));
 
 // ---- tv-controller.js を vm で動かす ----
-function tvHarness({source=read('web/tv-controller.js'),html=read(TV_HTML),search='',seed=7}={}){
+function tvHarness({source=read('web/tv-controller.js'),html=read(TV_HTML),search='',seed=7,probe=null}={}){
  const dom=domRecorder(),clock=fakeClock(),sends=[],random=rng(seed);
  const ids=new Map();
  const $=id=>{if(!ids.has(id))ids.set(id,dom.element(id,id==='loop'?{checked:true}:{}));return ids.get(id);};
@@ -147,6 +147,7 @@ function tvHarness({source=read('web/tv-controller.js'),html=read(TV_HTML),searc
    idleVideo,speechVideo,video:idleVideo,videos:[idleVideo,speechVideo],
    speechFlag:false,speechReady:false,debugOn:false,debugClip:idleVideo,isVideo:true,pendingTransition:null,
    syncVideoSettings(){},
+   AITuberProbe:probe?new Set(probe):undefined,
  });
  sandbox.window=sandbox;sandbox.addEventListener=()=>{};
  sandbox.globalThis=sandbox;
@@ -203,13 +204,15 @@ async function tvScenario(kind,opts={}){
 }
 
 // ---- CRT の WebGL 描画（HTML 内の initCRT）を vm で動かす ----
-function crtHarness({html=read(TV_HTML),mode='video',frameMs=1000/60,resizeObserver=true,record=false,videoFps=0,videoFrameCallback=false}={}){
- const counts={rect:0,uniform:0,texImage:0,viewport:0,draw:0,calls:0};
- const uniformState=new Map(),uploads=[];
+function crtHarness({html=read(TV_HTML),mode='video',frameMs=1000/60,resizeObserver=true,record=false,videoFps=0,videoFrameCallback=false,dpr=1,probe=null}={}){
+ const counts={rect:0,uniform:0,texImage:0,texSubImage:0,viewport:0,clear:0,draw:0,calls:0};
+ const uniformState=new Map(),uploads=[],contextOptions=[];
+ // コンパイルしたシェーダーの本文（?probe=crt の切り替わりを見る）と、AITuberProbe の差し込み口。
+ const shaders=[];
  let width=800,height=600,observer=null;
  const canvas={style:{},width:300,height:150,
    getBoundingClientRect(){counts.rect++;return {width,height,left:0,top:0,right:width,bottom:height};},
-   getContext:()=>gl};
+   getContext:(_,options)=>{contextOptions.push(options);return gl;}};
  const loc=name=>({name});
  const gl=new Proxy({TEXTURE_2D:1,RGBA:2,UNSIGNED_BYTE:3,TEXTURE0:4,ARRAY_BUFFER:5,STATIC_DRAW:6,FLOAT:7,TRIANGLE_STRIP:8,COLOR_BUFFER_BIT:9,
    VERTEX_SHADER:10,FRAGMENT_SHADER:11,COMPILE_STATUS:12,LINK_STATUS:13,TEXTURE_MIN_FILTER:14,TEXTURE_MAG_FILTER:15,LINEAR:16,TEXTURE_WRAP_S:17,TEXTURE_WRAP_T:18,CLAMP_TO_EDGE:19,
@@ -222,7 +225,10 @@ function crtHarness({html=read(TV_HTML),mode='video',frameMs=1000/60,resizeObser
        counts.calls++;
        if(/^uniform[1-4]/.test(key)){counts.uniform++;uniformState.set(args[0].name,args.slice(1));}
        else if(key==='texImage2D'){counts.texImage++;if(args.length===6){const src=args[5];texture=[src.id,src.currentTime??src.frameVersion??src.src];uploads.push([frame,...texture]);}}
+       else if(key==='texSubImage2D'){counts.texSubImage++;const src=args[6];texture=[src.id,src.frameVersion];uploads.push([frame,...texture]);}
+       else if(key==='shaderSource'){shaders.push(args[1]);}
        else if(key==='viewport'){counts.viewport++;uniformState.set('#viewport',args.slice(2));}
+       else if(key==='clear'){counts.clear++;}
        else if(key==='drawArrays'){counts.draw++;}
      };
    }});
@@ -253,13 +259,14 @@ function crtHarness({html=read(TV_HTML),mode='video',frameMs=1000/60,resizeObser
  const ctx=vm.createContext({
    Math,Number,Object,Float32Array,Uint8Array,Error,console:{warn(){},error(){}},
    performance:{now:()=>now},
+   AITuberProbe:probe?new Set(probe):undefined,
    requestAnimationFrame:fn=>{rafs.push(fn);return rafs.length;},
    $:id=>id==='crtCanvas'?canvas:{style:{},textContent:''},
    state:{x:10,y:-149,scale:100,rotate:0,opacity:100,brightness:100,contrast:100,curvature:5,fillFeather:6,edgeSeam:3,vignette:38,corners:28,scan:0,scanDensity:3,depth:20,blur:5,focusX:50,focusY:36,focusRadius:37,reflection:14,frameBlur:0,grain:11,grainSize:2,grainMotion:35},
    spec:{x:1009,y:804},video:idle,videos:[idle],debugOn:false,debugClip:idle,isVideo:mode!=='still',still,mediaGeneration:0,
    saveActiveTransform(){},loadActiveTransform(){},updateSpeechUI(){},pendingTransition:null,
  });
- ctx.window={devicePixelRatio:1,AITuberTV:mode==='avatar'?{avatarFrame:()=>avatarCanvas}:undefined};
+ ctx.window={devicePixelRatio:dpr,AITuberTV:mode==='avatar'?{avatarFrame:()=>avatarCanvas}:undefined};
  if(resizeObserver)ctx.ResizeObserver=class{constructor(fn){this.fn=fn;observer=this;}observe(target){this.target=target;}disconnect(){}};
  const tracker=extractFunction(html,'createVideoFrameTracker',true);
  if(tracker)vm.runInContext(tracker+'\nconst videoFrames=createVideoFrameTracker();',ctx);
@@ -278,16 +285,16 @@ function crtHarness({html=read(TV_HTML),mode='video',frameMs=1000/60,resizeObser
    if(mode==='avatar'&&frame%3===0)avatarCanvas.frameVersion++;
    const fns=rafs.splice(0);
    const t0=hostPerf.now();for(const fn of fns)fn(now);tickTime+=hostPerf.now()-t0;
-   // そのコマで画面に出る内容：テクスチャの中身・frameTime 以外の uniform・viewport。
-   if(record)trace.push(JSON.stringify([texture,[...uniformState].filter(([k])=>k!=='frameTime')]));
+   // そのコマで画面に出る内容：テクスチャの中身・時間に依存しない uniform・viewport。
+   if(record)trace.push(JSON.stringify([texture,[...uniformState].filter(([k])=>k!=='frameTime'&&k!=='grainStep')]));
  }
- return {ctx,counts,uploads,uniformState,canvas,idle,still,trace,avatarCanvas,video,
+ return {ctx,counts,uploads,uniformState,canvas,idle,still,trace,avatarCanvas,video,shaders,contextOptions,
    get now(){return now;},
    frame(n=1){for(let i=0;i<n;i++)runFrame();},
    resize(w,h){width=w;height=h;},
    deliverResize,
    setState(patch){Object.assign(ctx.state,patch);},
-   effective(){return Object.fromEntries([...uniformState].filter(([k])=>k!=='frameTime').map(([k,v])=>[k,[...v]]));},
+   effective(){return Object.fromEntries([...uniformState].filter(([k])=>k!=='frameTime'&&k!=='grainStep').map(([k,v])=>[k,[...v]]));},
    get tickTime(){return tickTime;}};
 }
 
@@ -382,7 +389,7 @@ async function main(){
      c.frame(frames);
      push(`crt_${mode}_layout_reads_per_frame`,c.counts.rect/frames);
      push(`crt_${mode}_uniform_calls_per_frame`,c.counts.uniform/frames);
-     push(`crt_${mode}_tex_uploads_per_frame`,c.counts.texImage/frames);
+     push(`crt_${mode}_tex_uploads_per_frame`,(c.counts.texImage+c.counts.texSubImage)/frames);
      push(`crt_${mode}_frame_us`,c.tickTime*1000/frames);
    }
    const video96=crtHarness({frameMs:1000/96,videoFps:60});

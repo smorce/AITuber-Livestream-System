@@ -4,6 +4,8 @@
 (function(){
  const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,stallProbe,bufferedAhead,traceRows,markRows,TRACE_SPAN,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
+ // 止まりの切り分けスイッチ（テレビのページが URL の ?probe= で入れる）。指定がなければ常に false。
+ const probing=name=>!!globalThis.AITuberProbe?.has?.(name);
 
  function loadImage(url){
    return new Promise((resolve,reject)=>{
@@ -129,7 +131,9 @@
      for(const s of plan)clipElement(character.video,s.clip,s.slot);
      preseek(character.video,plan);
      const end=Math.max(duration,plan[plan.length-1].end-lead);
-     return {character,gestures:cues,levels,shapes,openings,jaw:jawTrack(shapes,openings,mouthAliases(character.video.graph.mouths)),duration,end,plan,lead,mouthLead,audioStart:null};
+     // 口だけを先に出す mouthLead は使わない。体の映像は中割のコマが動きを持ち、口は映っているコマに合わせるので、
+     // 先に出すと口だけが頭（頷きなど）より先に動いて見える。音声の遅らせは身ぶりの先行 lead だけで足りる。
+     return {character,gestures:cues,levels,shapes,openings,jaw:jawTrack(shapes,openings,mouthAliases(character.video.graph.mouths)),duration,end,plan,lead,mouthLead:0,audioStart:null};
    }
    const seed=Math.round(duration*997);
    const timeline=poseTimeline(levels,duration,{poses:character.poses,tags:character.tags,calm:character.calm,cues,seed});
@@ -155,17 +159,30 @@
    if(state==='half'&&!eyes.half)state='closed';
    return eyes[state]?state:'open';
  }
+ // 体の映像で今映っているコマの予定の時刻（表示コマの知らせの mediaTime。予定の時刻＝音声の位置＋lead）。
+ // 見張りが無い・別の再生器のとき・知らせが来ていないときは null（呼び出し側は音声の位置を使う）。
+ function displayedTime(video,shown,now){
+   const watch=video?.frameWatch;
+   if(!watch?.fresh||watch.element!==video.active)return null;
+   if(video.graph.clips[shown.clip]?.elements?.[shown.slot??0]!==watch.element)return null;
+   const time=shownTime(watch,watch.element,now,videoFrameTime);
+   return Number.isFinite(time)?time:null;
+ }
  function frameState(item,position,now){
    const speech=item.speech,playing=speech&&Number.isFinite(position)&&position<speech.duration;
-   const {opening,mouth,previousMouth,mouthMix,jaw}=mouthState(speech,position);
-   if(item.character.video){
-     const video=item.character.video,at=speech?position+speech.lead:null;
+   const video=item.character.video;
+   // 体の映像の予定（予定の時刻は position+lead）。口は音声の時計ではなく、実際に映っているコマに合わせる。
+   const shown=video&&speech?videoAt(speech.plan,position+speech.lead):null;
+   const mouthAt=shown&&!shown.hold&&Number.isFinite(position)?displayedTime(video,shown,now):null;
+   // 映っているコマが音声より先なら音声の位置まで（口を音より先に出さない）。
+   const {opening,mouth,previousMouth,mouthMix,jaw}=mouthState(speech,mouthAt==null?position:Math.min(position,mouthAt-speech.lead));
+   if(video){
+     const at=speech?position+speech.lead:null;
      // あごは口の開きに合わせ、胸の呼吸は予定の始めから終わりまで（両端で0）。
      const breath=speech&&Number.isFinite(position)?videoBreath(position+speech.lead,speech.plan[speech.plan.length-1].end):0;
      const home=speech&&Number.isFinite(position)?homeReturn(video.graph,speech.plan,at,position>=speech.duration):null;
      if(!speech)return {clip:video.rest,slot:0,time:video.graph.clips[video.rest].in??0,hold:true,rate:1,
        opening,mouth,previousMouth,mouthMix,jaw,breath,homing:false,homeDone:false};
-     const shown=videoAt(speech.plan,at);
      return {clip:shown.clip,slot:shown.slot,time:shown.time,hold:shown.hold,rate:shown.rate,plan:speech.plan,at,
        opening,mouth,previousMouth,mouthMix,jaw,breath,homing:!!home,homeDone:!!home?.done};
    }
@@ -268,7 +285,8 @@
    }
    const planned=video.planned??={};
    planned.file=clip.file;planned.time=state.time;planned.hold=!!state.hold;planned.plan=state.plan;planned.homing=!!state.homing;
-   watchFrames(video,element,clip,state);
+   const frameNow=performance.now()/1000;
+   watchFrames(video,element,clip,state,frameNow);
    // シーク中も、最後に描けた素の映像とその口座標を使って、音声側の口だけ描き直す。
    const {canvas}=character,ctx=canvas.getContext('2d'),stuckClip=video.frameClip,stuckAt=video.frameTime;
    let drawn=false;
@@ -287,7 +305,7 @@
      }
      // 体の絵と口・あごの位置は、表示中のコマの時刻（shownTime）で同じコマにそろえる（currentTime はコマの間も進み、口が震える）。
      // 新しいコマが届くまでは描き直さず、口の形だけ音声に合わせて毎回描く。
-     const shown=shownTime(video.frameWatch,element,performance.now()/1000,videoFrameTime);
+     const shown=shownTime(video.frameWatch,element,frameNow,videoFrameTime);
      if(video.poseElement!==element||video.poseTime!==shown){
        video.bodyFrame??=blank(character);
        video.bodyFrame.getContext('2d').drawImage(element,0,0,canvas.width,canvas.height);
@@ -430,24 +448,27 @@
  const framesSeen=new WeakSet();
  function stopFrames(video){
    const watch=video.frameWatch;
-   if(watch){watch.element.cancelVideoFrameCallback?.(watch.handle);video.frameWatch=null;}
+   if(!watch)return;
+   if(watch.handle!==undefined)watch.element.cancelVideoFrameCallback?.(watch.handle);
+   video.frameWatch=null;
  }
- function watchFrames(video,element,clip,state){
+ function watchFrames(video,element,clip,state,now){
    const playing=state.plan&&!state.hold&&!element.seeking&&!element.paused;
-   if(!playing||typeof element.requestVideoFrameCallback!=='function'){stopFrames(video);return;}
-   const now=performance.now()/1000;
+   // ?probe=rvfc：表示コマの知らせ（rVFC）を見張らない。体の絵と口の位置は従来の非対応端末と同じく currentTime で代える。
+   if(!playing||probing('rvfc')||typeof element.requestVideoFrameCallback!=='function'){stopFrames(video);return;}
    let watch=video.frameWatch;
    if(watch?.element!==element){
      stopFrames(video);
      watch=video.frameWatch={element,mediaTime:element.currentTime,at:now,seen:framesSeen.has(element),reported:0};
-     const frame=(_,meta)=>{
+     watch.onFrame=(at,meta)=>{
        if(video.frameWatch!==watch)return;
-       watch.mediaTime=meta.mediaTime;watch.at=performance.now()/1000;watch.seen=true;watch.fresh=true;framesSeen.add(element);
-       watch.handle=element.requestVideoFrameCallback(frame);
+       watch.handle=undefined;
+       watch.mediaTime=meta.mediaTime;watch.at=at/1000;watch.fresh=true;
+       if(!watch.seen){framesSeen.add(element);watch.seen=true;}
      };
-     watch.handle=element.requestVideoFrameCallback(frame);
-     return;
    }
+   // 描画されない間は再予約しない。描画中は間引かず、次に表示されるコマを追う。
+   if(watch.handle===undefined)watch.handle=element.requestVideoFrameCallback(watch.onFrame);
    const result=frameLag(watch,{now,current:element.currentTime});
    watch.reported=result.reported;
    if(result.lag)noteVideo({type:'frameLag',clip:clip.file,seconds:+result.lag.toFixed(3),stalled:result.stalled,planned:+state.time.toFixed(3),current:+element.currentTime.toFixed(3),mediaTime:+watch.mediaTime.toFixed(3)},element);

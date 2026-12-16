@@ -8,6 +8,9 @@
  const failed=new Set();
  const preview=new URLSearchParams(location.search).get('preview')==='1';
  const autoplay=new URLSearchParams(location.search).get('autoplay')==='1';
+ // 止まりの切り分けスイッチ（テレビのページが URL の ?probe= で入れる）。指定がなければ false で、従来と同じ挙動になる。
+ const probeTick=!!globalThis.AITuberProbe?.has?.('tick');
+ let uiTick=0;
  let autoClaimed=false;
  let claimDenied=false;
  let previous=0,custom=false,socket=null,owner=false,generation=0,loading=null;
@@ -272,7 +275,9 @@
    // 次の待機動画が動き出したら、アバターを薄くしながら動画へ戻す（消すのはavatarFrame）。
    if(avatarVisible&&!avatarSpeech&&!pendingTransition&&!video.paused&&avatarFade?.direction!=='out')avatarFade={direction:'out',start:performance.now()/1000,video};
    if(avatarFade?.direction==='out'&&AITuberAvatarCore.avatarOpacity(avatarFade,performance.now()/1000)<=0){avatarFade=null;avatarVisible=false;}
-   updateReady();
+   // ?probe=tick：25ミリ秒ごとの処理のうち、表示だけのもの（状態の文と ready の通知）を200ミリ秒に間引く。
+   // 再生の判断（待機の終端・発話の開始/終了）は従来どおり25ミリ秒ごとに見る。
+   if(!probeTick||(++uiTick&7)===0)updateReady();
    if(!machine.id)return;
    if(overlapAt&&video!==speechVideo&&transitionTimeLeft(now)<0){fail('Speech video transition timeout');return;}
    if(debugOn||document.hidden||!isVideo||context?.state!=='running'){fail('Playback interrupted');return;}

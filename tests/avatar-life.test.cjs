@@ -82,11 +82,65 @@ test('動画の身ぶりが先行しても口は音声の再生時刻で切り�
  vm.runInNewContext(fs.readFileSync(require.resolve('../web/avatar-player.js'),'utf8'),scope);
  const {frameState}=scope.window.AITuberAvatarPlayer;
  const item={character:{video:{graph:{home:'正面',clips:[{from:'正面',to:'正面'}]}}},speech:{duration:3/24,lead:.2,shapes:['a','closed','i'],
-   plan:[{clip:0,start:0,end:1,offset:0}]}};
+  plan:[{clip:0,start:0,end:1,offset:0}]}};
  const mouth=t=>frameState(item,t,0).mouth;
  assert.equal(mouth(-.01),'closed');
  assert.equal(mouth(.03),'a');
  assert.equal(mouth(.07),'closed');
  assert.equal(mouth(.115),'i');
  assert.equal(mouth(.13),'closed');
+});
+
+// 体の映像の再生器（表示コマの知らせ）と、口の形の時刻の対応。
+function videoScope(){
+ const fs=require('node:fs'),vm=require('node:vm');
+ const scope={window:{},AITuberAvatarCore:require('../web/avatar-core.js')};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../web/avatar-player.js'),'utf8'),scope);
+ return scope.window.AITuberAvatarPlayer;
+}
+// 1/24 秒ごとの口：0〜23 コマ目が「あ」、24〜47 コマ目が「い」、48 コマ目から閉じる（全体で 2 秒）。
+function videoItem({mediaTime,watch=true,plan}={}){
+ const shapes=Array.from({length:96},(_,i)=>i<24?'a':i<48?'i':'closed');
+ const element={id:'e',currentTime:1.01};
+ const video={graph:{home:'正面',clips:[{from:'正面',to:'正面',elements:[element]}]},rest:0,active:element,
+   frameWatch:watch?{element,mediaTime,at:1,seen:true,fresh:true}:null};
+ return {character:{video},speech:{duration:2,lead:0,mouthLead:0,shapes,openings:shapes.map(()=>1),jaw:shapes.map(()=>0),
+   plan:plan??[{clip:0,slot:0,offset:0,start:0,end:2,hold:false,rate:1}]}};
+}
+
+test('動画の口は、音声の時計ではなく、実際に映っているコマ（表示コマの知らせの時刻）に合わせる',()=>{
+ const {frameState}=videoScope();
+ // 音声は 1.01 秒（24 コマ目＝い）だが、映っているコマは 0.91 秒（21 コマ目＝あ）。口は映っている絵に合わせる。
+ assert.equal(frameState(videoItem({mediaTime:.91}),1.01,1).mouth,'a');
+ assert.equal(frameState(videoItem({mediaTime:1.01}),1.01,1).mouth,'i');
+ // 映っているコマが音声より先のときは、口を音より先に出さない（音声は 0.99 秒＝あ、コマは 1.11 秒＝い）。
+ assert.equal(frameState(videoItem({mediaTime:1.11}),.99,1).mouth,'a');
+ // 知らせが無い（非対応・見張りの外）ときは、従来どおり音声の位置で決める。
+ assert.equal(frameState(videoItem({watch:false}),1.01,1).mouth,'i');
+});
+
+test('動画を止めている間（hold）は体が動かないので、口は音声の位置のまま動かす',()=>{
+ const {frameState}=videoScope();
+ const plan=[{clip:0,slot:0,offset:0,start:0,end:1,hold:false,rate:1},
+   {clip:0,slot:0,offset:0,start:1,end:2,hold:true}];
+ // 映っているコマは 0.5 秒（あ）で止まっているが、音声は 1.5 秒（い）。止めている間は口だけ音声に合わせる。
+ assert.equal(frameState(videoItem({mediaTime:.5,plan}),1.5,1.5).mouth,'i');
+});
+
+test('動画の口は先行（mouth_lead）させない。静止画の口だけ従来どおり先に出す',()=>{
+ const fs=require('node:fs'),vm=require('node:vm');
+ const core=require('../web/avatar-core.js');
+ const element=()=>({currentTime:0,paused:true,readyState:0,addEventListener(){},removeAttribute(){},load(){},play(){return Promise.resolve();},pause(){}});
+ const scope={window:{},AITuberAvatarCore:core,document:{createElement:element},performance:{now:()=>0}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../web/avatar-player.js'),'utf8'),scope);
+ const player=scope.window.AITuberAvatarPlayer;
+ const audio={duration:2,sampleRate:8000,numberOfChannels:1,getChannelData:()=>new Float32Array(16000)};
+ const graph={home:'正面',keyframes:{正面:[]},clips:[{from:'正面',to:'正面',duration:2}],mouths:{}};
+ const video=player.speech({video:{graph,mouths:{},tags:{},rest:0,active:null,loaded:[]}},[],audio,.05);
+ assert.equal(video.mouthLead,0);
+ // 音声の遅らせも、身ぶりの先行（lead）だけで足りる。
+ assert.equal(core.audioDelay(video),video.lead);
+ const still=player.speech({poses:{neutral:{}},tags:{},calm:['neutral']},[],audio,.05);
+ assert.equal(still.mouthLead,.05);
+ assert.equal(core.audioDelay(still),Math.max(still.lead,.05));
 });
