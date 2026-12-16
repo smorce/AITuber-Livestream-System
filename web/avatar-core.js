@@ -956,15 +956,48 @@
    });
    return segments;
  }
+ // 頷き、またはお礼の身ぶりに入る動画だけを、次の息継ぎ候補に合わせる（しゃべり待ちの中の動きは対象外）。
+ const VIDEO_NOD_POSES=new Set(['nod','頷き','うなずき','thanks','感謝']);
+ const VIDEO_NOD_WAIT=.5;
+ // plan は slot 割り当て前の予定。書き換えず、調整できた区間だけ差し替えた予定を返す。
+ function videoNodTiming(graph,plan,levels,lead=0){
+   if(!levels?.length)return plan;
+   const {clips,keyframes}=graph;
+   let result=plan,talk,phrase=0;
+   for(let i=1;i+1<plan.length;i++){
+     const nod=result[i],clip=clips[nod.clip];
+     if(nod.hold||clip.from===clip.to||!(VIDEO_NOD_POSES.has(clip.to)||keyframes[clip.to]?.some(t=>VIDEO_NOD_POSES.has(t))))continue;
+     const before=result[i-1],after=result[i+1],beforeClip=clips[before.clip],afterClip=clips[after.clip];
+     if(!before.ease||!after.ease||beforeClip.from!==clip.from||beforeClip.to!==clip.from||afterClip.from!==clip.to||afterClip.to!==clip.to)continue;
+     talk??=phrases(levels);
+     // levels は音声時刻。先頭・末尾の無音は使わず、すでに静かな区間で始まる動きもそのまま。
+     const at=nod.start-lead;
+     while(phrase+1<talk.length&&talk[phrase+1].start<=at+1e-9)phrase++;
+     if(phrase+1>=talk.length||at<talk[phrase].start-1e-9||at>=talk[phrase].end-1e-9)continue;
+     const start=talk[phrase].end+lead,delay=start-nod.start,end=nod.end+delay;
+     if(delay>VIDEO_NOD_WAIT+1e-9||end>=after.end)continue;
+     // 前後のしゃべり待ちだけで吸収し、動画の本数・頷きの尺・後続の開始時刻は変えない。
+     // 既存の速度範囲で収まらないときは、止め絵や頭出しを足さず従来どおりにする。
+     const beforeSpan=span(beforeClip),afterSpan=span(afterClip);
+     if(beforeSpan/(start-before.start)<VIDEO_FIT_RATE[0]||afterSpan/(after.end-end)>VIDEO_FIT_LAST[1])continue;
+     const following=eased(after.clip,end,after.end,after.offset,afterSpan,after.ease.from,after.ease.to);
+     if(following.rate>VIDEO_FIT_LAST[1])continue;
+     if(result===plan)result=plan.slice();
+     result[i-1]=eased(before.clip,before.start,start,before.offset,beforeSpan,before.ease.from,before.ease.to);
+     result[i]={...nod,start,end};
+     result[i+1]=following;
+   }
+   return result;
+ }
  // 1回の発話の、話し始めの遅れ lead と動画の予定（予定の時刻 0 は音声の lead 秒前）。
  // 遅らせても身ぶりがすべて省かれたなら、遅らせる意味がないので、遅らせずに元の長さで立て直す。
- function videoSpeech(graph,cues,duration){
+ function videoSpeech(graph,cues,duration,levels){
    const lead=videoLead(graph,cues,duration);
    if(lead>0){
      const plan=videoPlan(graph,duration+lead,cues.map(c=>({...c,anchor:c.anchor+lead})));
-     if(plan.some(s=>graph.clips[s.clip].to!==graph.home))return {lead,plan:videoSlots(plan)};
+     if(plan.some(s=>graph.clips[s.clip].to!==graph.home))return {lead,plan:videoSlots(videoNodTiming(graph,plan,levels,lead))};
    }
-   return {lead:0,plan:videoSlots(videoPlan(graph,duration,cues))};
+   return {lead:0,plan:videoSlots(videoNodTiming(graph,videoPlan(graph,duration,cues),levels))};
  }
  // 動画ごとに再生器を2つ持ち、同じ動画の k 回目の使用は再生器 k%2 で流す（slot）。
  // 続けて同じ動画を使っても、流している間にもう一方を次の位置へ合わせておけるため。
@@ -1042,17 +1075,23 @@
  // 絵が進まない止まりは、既存の stalls・seek では見つからない。watch={mediaTime,at,seen,reported}：最後に知らされたコマの時刻と
  // その時刻（秒）、この再生器で知らせが来たことがあるか（非対応・描かれない再生器では知らせない）、知らせ済みの遅れ。
  // 遅れが FRAME_LAG 秒に達したときと、そこから FRAME_LAG_STEP 秒悪化するごとに lag を返す。stalled は知らせが止まっているとき。
- const FRAME_LAG=.2,FRAME_LAG_STEP=.5;
+ const FRAME_LAG=.2,FRAME_LAG_STEP=.5,FRAME_READ_INTERVAL=.05;
  // 体の絵と口の位置に使う動画の時刻。見張り中の再生器（watch.element）に、見張りを始めてから表示コマの知らせ（fresh）が
  // 来ていて、FRAME_LAG 秒以内に新しい知らせがあればそのコマの時刻（mediaTime）。それ以外（非対応・止めている間・
  // シークや切り替えの直後）は currentTime。
  // 知らせが FRAME_LAG 秒より長く止まったのに再生時刻だけ進むときは、絵が止まったまま口だけ動かないよう、
- // readFrame（videoFrameTime）で実際に描かれるコマの時刻を読む（このときだけ読む。読めなければ currentTime）。
+ // readFrame（videoFrameTime）で実際に描かれるコマの時刻を読む。通知が途切れている間だけ50ms間隔で再確認し、
+ // その間は体と口座標に同じ時刻を使う。読めなければ currentTime。
  function shownTime(watch,element,now,readFrame){
    if(!watch||watch.element!==element||!watch.fresh)return element.currentTime;
    if(now-watch.at<=FRAME_LAG)return watch.mediaTime;
-   const frame=element.currentTime>watch.mediaTime?readFrame?.(element):null;
-   return Number.isFinite(frame)?frame:element.currentTime;
+   const current=element.currentTime;
+   if(current<=watch.mediaTime||!readFrame)return current;
+   if(watch.readAt==null||now-watch.readAt>=FRAME_READ_INTERVAL){
+     watch.readAt=now;
+     watch.readTime=readFrame(element);
+   }
+   return Number.isFinite(watch.readTime)?watch.readTime:current;
  }
  // 再生器に今ある絵のコマの時刻（秒）。VideoFrame がない・読めないときは null。作った VideoFrame は必ず閉じる。
  function videoFrameTime(element,Frame=globalThis.VideoFrame){
@@ -1169,7 +1208,7 @@
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoNodTiming,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

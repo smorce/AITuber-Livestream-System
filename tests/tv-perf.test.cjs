@@ -1,7 +1,7 @@
 'use strict';
 // TV画面・CRT描画・チャット画面の最適化で、見える結果（送信・DOM の値の変化・コマごとの描画状態）が
 // 改修前と同じであること、同じ値の書き込み・レイアウトの強制・uniform の再設定が減ったことを確かめる。
-// 期待値（GOLDEN）は改修前（HEAD 95c8dd5a48a9 + タスク0・1）のコードで bench/tv.bench.cjs の台本を動かした結果の要約。
+// GOLDEN は従来の台本の要約。CRT ではシェーダーから外した grainMotion を旧トレースから除いて再計算した。
 
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
@@ -15,7 +15,7 @@ const GOLDEN={
    suspended:{sends:'9c2db933c52053a7',changes:'f8d459847a9f2a80',nsends:22,nchanges:3},
    fixed:{sends:'4ec22e40dbec907c',changes:'d910602569515bd3',nsends:27,nchanges:10},
  },
- crt:{video:'6c17c305767a08d4',still:'08ae26e10578ab7f',avatar:'2ba59e172dec0108'},
+ crt:{video:'c71fafae923c9a9f',still:'9d81b0847aeed19a',avatar:'5e7b40852a833d7c'},
  chat:'b888f0578ccde941',
  health:{confirmed:'372be27d1c4fa4ee',live:'926a825277ab85f6'},
 };
@@ -75,16 +75,42 @@ test('CRT：大きさが 0 の間は描かない',()=>{
  assert.equal(c.counts.draw,1);
 });
 
-test('CRT：uniform は値が変わったときだけ設定する（毎コマ変わるのは frameTime だけ）',()=>{
- const c=b.crtHarness({mode:'video'});
- c.frame(2);
+test('CRT：素材と設定が同じならグレインの段階が進んだときだけ描画する',()=>{
+ const c=b.crtHarness({mode:'still',frameMs:100});
+ c.frame();
  const before=c.counts.uniform;
- c.frame(100);
- assert.equal(c.counts.uniform-before,100);
- assert.equal(c.uniformState.get('frameTime')[0],c.now/1000);
+ c.frame();
+ assert.equal(c.counts.uniform,before);
+ assert.equal(c.counts.draw,1);
+ c.frame();
+ assert.equal(c.counts.uniform,before+1);
+ assert.deepEqual(c.uniformState.get('grainStep'),[1]);
+ assert.equal(c.counts.draw,2);
  c.setState({curvature:12});c.frame();
- assert.equal(c.counts.uniform-before,102);
+ assert.equal(c.counts.uniform,before+2);
  assert.deepEqual(c.uniformState.get('curvature'),[.12]);
+ assert.equal(c.counts.draw,3);
+ c.setState({grainMotion:0});c.frame(10);
+ assert.deepEqual(c.uniformState.get('grainStep'),[0]);
+ assert.equal(c.counts.draw,4);
+ c.setState({grain:0,grainMotion:100});c.frame(10);
+ assert.equal(c.counts.draw,5);
+ assert.equal(c.uploads.length,1);
+ assert.equal(c.contextOptions[0].antialias,false);
+ assert.equal(c.counts.clear,0);
+});
+
+test('CRT：素材変更で次の絵がまだ無ければ、描画を省略せず透明にする',()=>{
+ const c=b.crtHarness({mode:'still'});
+ c.setState({grain:0});
+ c.frame();
+ c.still.complete=false;c.ctx.mediaGeneration++;
+ c.frame(4);
+ assert.deepEqual(c.uniformState.get('hasImage'),[0]);
+ assert.equal(c.counts.draw,2);
+ c.still.complete=true;c.frame();
+ assert.deepEqual(c.uniformState.get('hasImage'),[1]);
+ assert.equal(c.counts.draw,3);
 });
 
 test('CRT：静止画は新しい画像のときだけテクスチャを転送する',()=>{
@@ -95,10 +121,23 @@ test('CRT：静止画は新しい画像のときだけテクスチャを転送�
  assert.equal(c.counts.texImage,3);
 });
 
-test('CRT：アバターの canvas は frameVersion が変わったときだけ転送する',()=>{
+test('CRT：アバターの canvas は同寸法なら領域を再利用し、寸法が変わったら取り直す',()=>{
  const c=b.crtHarness({mode:'avatar'});
  c.frame(90);
- assert.equal(c.counts.texImage,1+1+30);
+ assert.equal(c.counts.texImage,2);// 初期化の黒と最初の絵
+ assert.equal(c.counts.texSubImage,30);
+ c.avatarCanvas.width++;
+ c.frame();
+ assert.equal(c.counts.texImage,3);
+ assert.deepEqual(c.uniformState.get('sourceSize'),[641,480]);
+ assert.equal(c.counts.texSubImage,30);
+});
+
+test('CRT：合成 canvas が96fpsで更新されるときは毎コマ転送・描画する',()=>{
+ const c=b.crtHarness({mode:'avatar',frameMs:1000/96});
+ for(let f=0;f<96;f++){c.avatarCanvas.frameVersion++;c.frame();}
+ assert.equal(c.uploads.length,96);
+ assert.equal(c.counts.draw,96);
 });
 
 test('chat-bridge：画面の値の変化は改修前と同じで、同じ文字列を書かない',()=>{
@@ -123,9 +162,9 @@ for(const live of [false,true]){
 
 test('スクリプトの ?v= は変更した js の分だけ上がっている',()=>{
  const tv=b.read(b.TV_HTML),index=b.read('web/index.html');
- assert.match(tv,/web\/avatar-core\.js\?v=43"/);
- assert.match(tv,/web\/avatar-player\.js\?v=31"/);
- assert.match(tv,/web\/tv-controller\.js\?v=18"/);
+ assert.match(tv,/web\/avatar-core\.js\?v=44"/);
+ assert.match(tv,/web\/avatar-player\.js\?v=33"/);
+ assert.match(tv,/web\/tv-controller\.js\?v=19"/);
  assert.match(tv,/web\/playback-core\.js\?v=2"/);
  assert.match(index,/\/web\/chat-bridge\.js\?v=5"/);
 });
