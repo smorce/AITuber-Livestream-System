@@ -956,15 +956,48 @@
    });
    return segments;
  }
+ // 頷き、またはお礼の身ぶりに入る動画だけを、次の息継ぎ候補に合わせる（しゃべり待ちの中の動きは対象外）。
+ const VIDEO_NOD_POSES=new Set(['nod','頷き','うなずき','thanks','感謝']);
+ const VIDEO_NOD_WAIT=.5;
+ // plan は slot 割り当て前の予定。書き換えず、調整できた区間だけ差し替えた予定を返す。
+ function videoNodTiming(graph,plan,levels,lead=0){
+   if(!levels?.length)return plan;
+   const {clips,keyframes}=graph;
+   let result=plan,talk,phrase=0;
+   for(let i=1;i+1<plan.length;i++){
+     const nod=result[i],clip=clips[nod.clip];
+     if(nod.hold||clip.from===clip.to||!(VIDEO_NOD_POSES.has(clip.to)||keyframes[clip.to]?.some(t=>VIDEO_NOD_POSES.has(t))))continue;
+     const before=result[i-1],after=result[i+1],beforeClip=clips[before.clip],afterClip=clips[after.clip];
+     if(!before.ease||!after.ease||beforeClip.from!==clip.from||beforeClip.to!==clip.from||afterClip.from!==clip.to||afterClip.to!==clip.to)continue;
+     talk??=phrases(levels);
+     // levels は音声時刻。先頭・末尾の無音は使わず、すでに静かな区間で始まる動きもそのまま。
+     const at=nod.start-lead;
+     while(phrase+1<talk.length&&talk[phrase+1].start<=at+1e-9)phrase++;
+     if(phrase+1>=talk.length||at<talk[phrase].start-1e-9||at>=talk[phrase].end-1e-9)continue;
+     const start=talk[phrase].end+lead,delay=start-nod.start,end=nod.end+delay;
+     if(delay>VIDEO_NOD_WAIT+1e-9||end>=after.end)continue;
+     // 前後のしゃべり待ちだけで吸収し、動画の本数・頷きの尺・後続の開始時刻は変えない。
+     // 既存の速度範囲で収まらないときは、止め絵や頭出しを足さず従来どおりにする。
+     const beforeSpan=span(beforeClip),afterSpan=span(afterClip);
+     if(beforeSpan/(start-before.start)<VIDEO_FIT_RATE[0]||afterSpan/(after.end-end)>VIDEO_FIT_LAST[1])continue;
+     const following=eased(after.clip,end,after.end,after.offset,afterSpan,after.ease.from,after.ease.to);
+     if(following.rate>VIDEO_FIT_LAST[1])continue;
+     if(result===plan)result=plan.slice();
+     result[i-1]=eased(before.clip,before.start,start,before.offset,beforeSpan,before.ease.from,before.ease.to);
+     result[i]={...nod,start,end};
+     result[i+1]=following;
+   }
+   return result;
+ }
  // 1回の発話の、話し始めの遅れ lead と動画の予定（予定の時刻 0 は音声の lead 秒前）。
  // 遅らせても身ぶりがすべて省かれたなら、遅らせる意味がないので、遅らせずに元の長さで立て直す。
- function videoSpeech(graph,cues,duration){
+ function videoSpeech(graph,cues,duration,levels){
    const lead=videoLead(graph,cues,duration);
    if(lead>0){
      const plan=videoPlan(graph,duration+lead,cues.map(c=>({...c,anchor:c.anchor+lead})));
-     if(plan.some(s=>graph.clips[s.clip].to!==graph.home))return {lead,plan:videoSlots(plan)};
+     if(plan.some(s=>graph.clips[s.clip].to!==graph.home))return {lead,plan:videoSlots(videoNodTiming(graph,plan,levels,lead))};
    }
-   return {lead:0,plan:videoSlots(videoPlan(graph,duration,cues))};
+   return {lead:0,plan:videoSlots(videoNodTiming(graph,videoPlan(graph,duration,cues),levels))};
  }
  // 動画ごとに再生器を2つ持ち、同じ動画の k 回目の使用は再生器 k%2 で流す（slot）。
  // 続けて同じ動画を使っても、流している間にもう一方を次の位置へ合わせておけるため。
@@ -1175,7 +1208,7 @@
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,videoLead,videoSpeech,videoNodTiming,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

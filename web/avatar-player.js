@@ -127,7 +127,7 @@
    // 最初の身ぶりが間に合わなければ、話し始めを lead 秒遅らせる。予定の時刻は動き出し（音声の lead 秒前）が 0。
    // 話し終わりに待機へ戻りきっていなければ、end まで動画を流してから待機動画に戻す。
    if(character.video){
-     const {lead,plan}=videoSpeech(character.video.graph,cues,duration);
+     const {lead,plan}=videoSpeech(character.video.graph,cues,duration,levels);
      for(const s of plan)clipElement(character.video,s.clip,s.slot);
      preseek(character.video,plan);
      const end=Math.max(duration,plan[plan.length-1].end-lead);
