@@ -134,12 +134,15 @@ const fitGraph={home:'正面',keyframes:{'正面':[],'照':['shy'],'強調':['em
 const untimed={...fitGraph,clips:fitGraph.clips.map(({in:_i,out:_o,...c})=>c)};
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,a+' != '+b);
 
-test('身ぶりが最初の1つだけで時間が合えば、入り・長いしゃべり待ち・戻りを止めずにつなぎ、話し終わりの VIDEO_FIT_TAIL 秒後から戻る',()=>{
+test('身ぶりが最初の1つだけで時間が合えば、入り・長いしゃべり待ち（1.0倍）・戻りを止めずにつなぎ、余韻の範囲で戻る',()=>{
  const lead=videoLead(fitGraph,[{gesture:'shy',anchor:0}],4.16),duration=4.16+lead;
  const plan=videoPlan(fitGraph,duration,[{gesture:'shy',anchor:lead}]);
  assert.deepEqual(plan.map(s=>[s.clip,s.hold,s.offset]),[[0,false,0],[2,false,f(11)],[3,false,0]]);
  const [entry,loop,back]=plan;
- close(entry.start,0);close(entry.end,loop.start);close(loop.end,duration+VIDEO_FIT_TAIL);close(back.start,loop.end);
+ // しゃべり待ちは 1.0 倍。戻り始めは VIDEO_FIT_TAILS の範囲で、1.0 倍のまま最も目標（0.55秒後）に近い時刻。
+ close(loop.rate,1);
+ assert.ok(loop.end>=duration+VIDEO_FIT_TAILS[0]-1e-6&&loop.end<=duration+VIDEO_FIT_TAILS[1]+1e-6);
+ close(entry.start,0);close(entry.end,loop.start);close(back.start,loop.end);
  close(back.end,back.start+f(66)/VIDEO_FIT_RETURN);
  // 入りは使う範囲の終わり（out）で着き、しゃべり待ちは in〜out を流しきり、戻りは最後のコマまで
  close(videoAt(plan,entry.end-1e-9).time,f(66));
@@ -242,8 +245,11 @@ test('最後の身ぶりは、話し終わりの後 VIDEO_FIT_TAILS 秒の間（
   const tail=back.start-duration;
   assert.ok(tail>=VIDEO_FIT_TAILS[0]-1e-6&&tail<=VIDEO_FIT_TAILS[1]+1e-6,'tail '+tail+' '+JSON.stringify([d,cues]));
  }
+ // しゃべり待ちを 1.0 倍で流すため、戻り始めは 0.55 秒ちょうどではなく、1.0 倍で入る最も近い時刻になる。
  const {duration,plan}=planned(5,[{gesture:'a',anchor:.26}]);
- close(plan.at(-1).start-duration,VIDEO_FIT_TAIL);
+ const tail=plan.at(-1).start-duration;
+ assert.ok(tail>=VIDEO_FIT_TAILS[0]-1e-6&&tail<=VIDEO_FIT_TAILS[1]+1e-6,'tail '+tail);
+ for(const s of plan.slice(0,-1))if(chainClips[s.clip].from===chainClips[s.clip].to)close(s.rate,1);
 });
 
 test('身ぶりは言葉の時刻の近くで着き、行けない身ぶりは身ぶりなしと同じにする',()=>{

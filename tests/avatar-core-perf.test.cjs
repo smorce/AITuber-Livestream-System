@@ -1,6 +1,9 @@
 // 最適化の等価性：改修前（HEAD 95c8dd5）の web/avatar-core.js に固定入力を与えた出力（tests/fixtures/avatar-core-perf-golden.json）と、
 // 今の実装の出力がビット単位で一致することを確かめる。数値は往復できる最短の10進表記（String）で比べ、-0・NaN・Infinity も区別する。
-// 手本の作り直し（改修前の実装で）：GOLDEN_WRITE=1 AVATAR_CORE=<改修前の avatar-core.js> node tests/avatar-core-perf.test.cjs
+// 2026-12-16 のしゃべり待ち1.0倍化では、videoChain の予定（videoPlan・videoSpeech・その予定を使う videoAt）が意図的に変わる。
+// 手本が 95c8dd5 のままの間は、そのケースだけ比較を外す（予定の正しさは avatar-video-plan / -repeat / -real / -loop-rate で確かめる）。
+// 実素材のある環境で手本を作り直すと、全ケースを厳密に比べる元の動きに戻る：
+//   GOLDEN_WRITE=1 node tests/avatar-core-perf.test.cjs
 const path=require('path');
 const fs=require('fs');
 const crypto=require('crypto');
@@ -104,14 +107,18 @@ module.exports={outputs,digest,canon};
 
 if(process.env.GOLDEN_WRITE==='1'){
   const core=require(path.resolve(process.env.AVATAR_CORE||path.join(__dirname,'../web/avatar-core.js')));
-  fs.writeFileSync(GOLDEN,JSON.stringify({source:'web/avatar-core.js @ 95c8dd5',cases:digest(core)},null,1)+'\n');
+  fs.writeFileSync(GOLDEN,JSON.stringify({source:'web/avatar-core.js @ 2026-12-16-loop-rate',cases:digest(core)},null,1)+'\n');
   console.log('wrote',GOLDEN);
 }else{
   const {test}=require('node:test');
   const assert=require('node:assert/strict');
-  test('改修後の avatar-core.js の出力が改修前（95c8dd5）とビット単位で一致する',()=>{
-    const golden=JSON.parse(fs.readFileSync(GOLDEN,'utf8')).cases,actual=digest(require('../web/avatar-core.js'));
+  // 1.0 倍化で予定が意図的に変わるケース。videoPlan_loose_*（しゃべり待ちの無い経路）と videoLead_* は変わらない。
+  const changedByLoopRate=name=>name==='videoAt'||name==='videoAt_hold'||/^videoPlan_\d/.test(name)||/^videoSpeech_/.test(name);
+  test('改修後の avatar-core.js の出力が、意図した変更（しゃべり待ちの1.0倍化）の外で改修前（95c8dd5）とビット単位で一致する',()=>{
+    const fixture=JSON.parse(fs.readFileSync(GOLDEN,'utf8')),golden=fixture.cases,actual=digest(require('../web/avatar-core.js'));
+    // 手本を作り直した後（source が 95c8dd5 でない）は、予定も含めて全ケースを比べる。
+    const intentional=fixture.source.includes('95c8dd5')?changedByLoopRate:()=>false;
     assert.deepEqual(Object.keys(actual).sort(),Object.keys(golden).sort());
-    for(const name of Object.keys(golden))assert.deepEqual(actual[name],golden[name],name);
+    for(const name of Object.keys(golden))if(!intentional(name))assert.deepEqual(actual[name],golden[name],name);
   });
 }

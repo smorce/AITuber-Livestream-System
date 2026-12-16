@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {videoPlan,videoAt,videoLead,videoSpeech,videoSlots,VIDEO_FIT_TAILS,VIDEO_FIT_RATE}=require('../web/avatar-core.js');
+const {videoPlan,videoAt,videoLead,videoSpeech,videoSlots,VIDEO_LOOP_NEUTRAL,VIDEO_FIT_TAILS,VIDEO_FIT_RATE}=require('../web/avatar-core.js');
 const graph=require('../avatar/rose/videos/videos.json');
 
 // 実際のアバターの動画グラフで、どの身ぶり・長さでも止まらず・跳ばず・つながり、余韻の時間に戻り始めることを確かめる。
@@ -65,9 +65,18 @@ test('長い説明では、離れた位置に指定された3〜6種類の身ぶ
     const cues=gestures.slice(0,n).map((gesture,i)=>({gesture,anchor:.2+5*i}));
     const {plan}=check(n*5,cues);
     const shown=plan.map(s=>graph.clips[s.clip])
-      .filter(c=>c.from!==c.to&&c.to!==graph.home)
-      .map(c=>graph.keyframes[c.to][0]);
-    assert.deepEqual(shown,gestures.slice(0,n));
+      .filter(c=>c.from!==c.to&&c.to!==graph.home);
+    // 2026-12-16: しゃべり待ちを 1.0 倍で流すため、待ちが長いと予備の身ぶり（VIDEO_LOOP_NEUTRAL）へ
+    // 行って戻る道を挟む（同じしゃべり待ちを3本以上続けないため）。予定の身ぶりは、最初に出る順番が
+    // 指定どおりで、どれも省かれないことを確かめる（予定の後の寄り道は、予備の身ぶりだけ許す）。
+    const scheduled=new Set(gestures.slice(0,n));
+    const order=[];
+    for(const c of shown){
+      const tag=graph.keyframes[c.to][0];
+      if(scheduled.has(tag)){if(!order.includes(tag))order.push(tag);}
+      else assert.ok(graph.keyframes[c.to].some(t=>VIDEO_LOOP_NEUTRAL.includes(t)),`unexpected ${tag}`);
+    }
+    assert.deepEqual(order,gestures.slice(0,n));
   }
 });
 

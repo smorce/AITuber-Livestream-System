@@ -2,6 +2,7 @@
 
 ## 未着手・保留
 
+- 2026-12-16 しゃべり待ち1.0倍化の実素材での確認。`node --test tests/avatar-video-repeat.test.cjs tests/avatar-video-real.test.cjs` の通過、`avatar-core-perf` のゴールデン作り直し（`GOLDEN_WRITE=1 node tests/avatar-core-perf.test.cjs`）、実ブラウザでの予備の身ぶり・1.0倍のテンポ・停止0件の確認。手順は `docs/perf/2026-12-16-avatar-body-stall.md` 41章。（この作業環境に `avatar/rose/` が無いため未実施）
 - 2026-12-14 映像停止の調査。ユーザー環境で Xbox Game Bar の画面録画開始後に「アバターの体の映像が止まりました」が頻発。18:55:57 JST の「腕組み→待機.mp4」で停止 0.300 秒、復帰時の予定 1.440 秒、実際 1.147 秒。録画による負荷は仮説。同じ動画順で録画中と録画記録なしの停止率を比較する（README のゲームバー診断）。（2026-12-15 停止の連鎖 seek→stall→seek の原因と対策・診断記録の集計は `docs/perf/2026-12-15-video-stall-chain.md`）（2026-12-16 その後も残る止まりの調査の途中経過は `docs/perf/2026-12-16-avatar-body-stall.md`。テレビのページで動かしたときだけ止まると分かった）
 - **96fps を維持する方針。** 負荷対策で fps を下げる判断は極力避ける。先に描画・デコード・シークと録画の関係を調べる。
 

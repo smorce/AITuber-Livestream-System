@@ -625,7 +625,13 @@
  function videoPlan(graph,duration,cues){
    const {clips,home,keyframes}=graph,length=route=>routeLength(clips,route);
    const chained=videoChain(graph,duration,cues);
-   if(chained)return chained;
+   if(chained){
+     if(longestLoopRun(chained,clips)<=VIDEO_LOOP_REPEAT_MAX)return chained;
+     // 1.0 倍のしゃべり待ちで行って戻る道が収まらず、同じしゃべり待ちが3本以上続く発話は、
+     // この変更の前と同じ速さ（VIDEO_LOOP_RATE_WIDE）で立て直す。見え方（予備の身ぶり・繰り返しの上限）を優先する。
+     const legacy=videoChain(graph,duration,cues,true);
+     return legacy&&longestLoopRun(legacy,clips)<=VIDEO_LOOP_REPEAT_MAX?legacy:chained;
+   }
    const segments=[];
    let t=0,at=home,last=null,loops=0;
    const push=(clip,start,end,offset,hold,rate=1)=>{
@@ -685,15 +691,39 @@
  // （すぐ戻らず余韻を見せる）、それから VIDEO_FIT_RETURN 倍で正面へ戻る。身ぶりは言葉の時刻の VIDEO_FIT_EARLY 秒前から
  // VIDEO_FIT_LATE 秒後（次のタグに間に合う範囲）までに着ける。着けない身ぶりは省く。
  // 速さが 1 から離れるほど・遅れるほど高くつく点数が最も低い並びを、着く時刻を VIDEO_FIT_STEP 秒刻みで試して選ぶ。
- const VIDEO_FIT_TRAVEL=[.8,1.4],VIDEO_FIT_LOOP=[.8,1.1],VIDEO_FIT_RETURN=1.15,VIDEO_FIT_TAIL=.55,VIDEO_FIT_TAILS=[.5,1];
+ // しゃべり待ち（同じキーフレームに戻る動画）は 1.0 倍（元動画と同じ速さ）で流す。整数回の繰り返しと、
+ // 移る動画の速さ（VIDEO_FIT_TRAVEL）・着く時刻・余韻（VIDEO_FIT_TAILS）で端数を吸収する。
+ // それでも 1.0 に収まらない（素材のしゃべり待ちの尺の刻みが粗い）ときだけ、この範囲まで許す（±5%）。
+ // ±5% は、体の小さな揺れでは見分けにくい上限。これより狭いと、整数回で足りない端数が
+ // 移る動画の速さの範囲（VIDEO_FIT_TRAVEL）に収まらず、身ぶりを落とすか大きく遅らせるしかなくなる。
+ const VIDEO_LOOP_RATE=[.95,1.05];
+ // 1.0（VIDEO_LOOP_RATE）で収まらないときの最後の手段。旧来の範囲（1.0 を挟む ±10%）。
+ // 身ぶりを落とす・同じしゃべり待ちを3回以上続けるより、少し速い/遅いしゃべり待ちを選ぶ。
+ const VIDEO_LOOP_RATE_WIDE=[.8,1.1];
+ // これより長い待ちは、行って戻る道を探す DP の状態（しゃべり待ちと移る動画の分け方）が増えすぎるため、
+ // 変更前と同じ等速の並びで埋める。実発話の待ち（数秒〜20秒程度）は 1.0 のまま。
+ const VIDEO_LOOP_DETOUR_MAX=30;
+ const VIDEO_FIT_TRAVEL=[.8,1.4],VIDEO_FIT_LOOP=VIDEO_LOOP_RATE,VIDEO_FIT_RETURN=1.15,VIDEO_FIT_TAIL=.55,VIDEO_FIT_TAILS=[.5,1];
  const VIDEO_FIT_EARLY=.3,VIDEO_FIT_LATE=2.5,VIDEO_FIT_STEP=.1,VIDEO_FIT_SKIP=15;
  // 速さの加減速：区間の境目の前後 VIDEO_FIT_EASE 秒で、前後の区間の速さの間を直線で変える（境目で速さが跳ばない）。
  // 最初は待機動画と同じ等速から始め、最後は等速で終える。どの瞬間の速さも VIDEO_FIT_RATE の間に収める。
  const VIDEO_FIT_EASE=.4,VIDEO_FIT_RATE=[.7,1.5];
- // 最後のしゃべり待ちだけは、戻り始めを余韻の時間に入れるため、この間の速さまで許す。
+ // 最後のしゃべり待ちも 1.0 倍。余韻の時間（VIDEO_FIT_TAILS）に入る整数回を選ぶ。
+ // 1.0（VIDEO_LOOP_RATE）では余韻の時間に収まる並びが無い場合だけ、この範囲まで速さを変えて収める（最後の手段）。
  const VIDEO_FIT_LAST=[.7,1.2];
+ // しゃべり待ちの速さの費用。1.0 は 0、そこから離れるほど高い（範囲の端は 0.4）。1.0 で流せる並びがあるなら、
+ // 余韻の位置の好み（TAIL_COST）や少しの着く時刻の差より速さを優先する（0.3 は着く時刻の遅れ 1.2 秒ぶんに相当）。
+ const loopRateCost=r=>Math.abs(r-1)<1e-6?0:.3+40*(r-1)**2;
+ // 余韻の位置の好み（0.55 秒後に戻り始めるのが最もよい。VIDEO_FIT_TAILS の範囲内ならどこでもよい）。
+ const TAIL_COST=2;
  const span=c=>(c.out??c.duration)-(c.in??0);
  const rateCost=r=>4*(r-1)**2;
+ // 予定の中で、同じキーフレームに戻る動画（しゃべり待ち）が続けて何本並ぶかの最大。
+ function longestLoopRun(segments,clips){
+   let run=0,most=0;
+   for(const s of segments){const c=clips[s.clip];run=c&&c.from===c.to?run+1:0;if(run>most)most=run;}
+   return most;
+ }
  // start〜end に、動画の中を distance 秒ぶん進む区間。速さは from から始まり to で終わり、間は一定（rate）。
  // 一定の部分の速さが VIDEO_FIT_RATE を外れるときは、加減速の時間を短くして収める（境目の速さは変えない）。
  function eased(clip,start,end,offset,distance,from,to){
@@ -718,12 +748,32 @@
    return out;
  }
  // gap 秒を、しゃべり待ち（使う範囲の合計 wait 秒）と移る動画（使う範囲の合計 move 秒）で埋める分け方。埋められなければ null。
- function split(gap,move,wait){
-   const lo=Math.max(move/VIDEO_FIT_TRAVEL[1],wait?gap-wait/VIDEO_FIT_LOOP[0]:gap),hi=Math.min(move/VIDEO_FIT_TRAVEL[0],wait?gap-wait/VIDEO_FIT_LOOP[1]:gap);
-   if(lo>hi+1e-9)return null;
+ // しゃべり待ちは 1.0 倍（VIDEO_LOOP_RATE の間）で流し、残りを移る動画の速さ（VIDEO_FIT_TRAVEL の間）で吸収する。
+ // 移る動画の速さの範囲から待ち時間の範囲が決まるので、その中で 1.0 に最も近い速さを選ぶ（端までしか寄れないときだけずれる）。
+ // 1.0 では収まらない gap も、身ぶりを省かずに済むよう旧来の範囲（VIDEO_LOOP_RATE_WIDE）まで広げて探す（最後の手段）。
+ // legacy なら、この変更の前と同じく旧来の範囲だけで探す（1.0 の並びで回り道が収まらない発話の立て直しに使う）。
+ function split(gap,move,wait,legacy=false){
+   const travelLo=move/VIDEO_FIT_TRAVEL[1],travelHi=move/VIDEO_FIT_TRAVEL[0];
+   if(!wait){
+     if(gap<travelLo-1e-9||gap>travelHi+1e-9)return null;
+     return {travel:gap,cost:rateCost(move/gap)};
+   }
+   // 待ち時間 w=wait/rate、移る時間 travel=gap-w。w を [gap-travelHi, gap-travelLo] に収める rate の範囲を求める。
+   const wLo=Math.max(1e-9,gap-travelHi),wHi=gap-travelLo;
+   if(!legacy&&wHi>=wLo-1e-9){
+     const [lo,hi]=VIDEO_LOOP_RATE;
+     const l=Math.max(lo,wait/wHi),h=Math.min(hi,wait/wLo);
+     if(l<=h+1e-9){
+       const rate=Math.max(l,Math.min(h,1)),travel=gap-wait/rate;
+       return {travel,cost:rateCost(move/travel)+loopRateCost(rate)};
+     }
+   }
+   // 最後の手段：旧来の範囲。ここで見つからない gap だけを、身ぶりを省く（VIDEO_FIT_SKIP）対象にする。
+   const wideLo=Math.max(travelLo,gap-wait/VIDEO_LOOP_RATE_WIDE[0]),wideHi=Math.min(travelHi,gap-wait/VIDEO_LOOP_RATE_WIDE[1]);
+   if(wideLo>wideHi+1e-9)return null;
    let best=null;
    for(let k=0;k<=6;k++){
-     const travel=lo+(hi-lo)*k/6,cost=rateCost(move/travel)+(wait?rateCost(wait/(gap-travel)):0);
+     const travel=wideLo+(wideHi-wideLo)*k/6,cost=rateCost(move/travel)+rateCost(wait/(gap-travel));
      if(!best||cost<best.cost)best={travel,cost};
    }
    return best;
@@ -744,7 +794,7 @@
      for(const i of loops)if(loops.length===1||seq[seq.length-1]!==i){const next=[...seq,i];out.push(next);grow(next);}
    };
    grow([]);
-   return out.map(seq=>({seq,span:seqSpan(clips,seq),cost:0}));
+   return out.map(seq=>({seq,span:seqSpan(clips,seq),loop:seqSpan(clips,seq),cost:0}));
  }
  // at から行って戻れる行き先（choices[i]={key,cost}）ごとの、行って戻る並び。
  function detours(clips,at,choices){
@@ -752,18 +802,23 @@
    for(const {key,cost,bit} of choices){
      const go=clips.findIndex(c=>c.from===at&&c.to===key),back=clips.findIndex(c=>c.from===key&&c.to===at);
      if(go<0||back<0||!ownLoops(clips,key).length)continue;
-     for(const g of loopGroups(clips,key))out.push({key,bit,seq:[go,...g.seq,back],span:span(clips[go])+g.span+span(clips[back]),cost:cost+.05+(g.seq.length?0:.3)});
+     for(const g of loopGroups(clips,key))out.push({key,bit,seq:[go,...g.seq,back],span:span(clips[go])+g.span+span(clips[back]),loop:g.span,cost:cost+.05+(g.seq.length?0:.3)});
    }
    return out;
  }
  // キーフレーム at で budget 秒待つ間の、繰り返しを抑えた並び。しゃべり待ち（VIDEO_LOOP_REPEAT_MAX 本まで）と行って戻る道を交互に並べる。
- // 速さ（使う範囲の合計 ÷ budget）が range に収まる並びを選び、なければ VIDEO_FIT_RATE まで広げる（高くつく）。
+ // しゃべり待ちは 1.0 倍（VIDEO_LOOP_RATE の間）で流し、行って戻る道の移る動画（VIDEO_FIT_TRAVEL の間）で端数を吸収する。
+ // 1.0 で収まる並びが無ければ、旧来どおり並び全体を同じ速さ（VIDEO_LOOP_RATE_WIDE）で流す（最後の手段）。
  // 直前と同じ行き先へ続けて行くのは高くつく（候補が2つ以上あれば交互に回る）。
  // idle なら等速で、行って戻る道で終わり（最後にしゃべり待ちを置かない）、残り（0より長く cap 秒以下）をしゃべり待ちで埋める並び。
- // 収まらなければ null。
- function variedWait(clips,at,budget,choices,{range=VIDEO_FIT_LOOP,idle=false,cap=0}={}){
-   const options=detours(clips,at,choices);
+ // 収まらなければ null。返すのは {seq, loopRate, travelRate}（旧来の等速なら {seq, uniform}）。
+ function variedWait(clips,at,budget,choices,{idle=false,cap=0,legacy=false,range=VIDEO_LOOP_RATE_WIDE}={}){
+   // 1.0 倍の並びでは、行き先のしゃべり待ちを1本以上流す道だけを使う（往復するだけの道は、身ぶりから離れて戻るだけで不自然）。
+   const options=detours(clips,at,choices).filter(o=>legacy||idle||o.loop>1e-9);
    const groups=loopGroups(clips,at),limit=idle?budget:budget*VIDEO_FIT_RATE[1];
+   // しゃべり待ちと移る動画を分ける探し方（1.0 を優先）は、短い待ちだけ。長い待ち・legacy は変更前の等速で探す。
+   const precise=!idle&&!legacy&&budget<=VIDEO_LOOP_DETOUR_MAX;
+   let best=null;
    const extend=(layer,opts)=>{
      const next=new Map();
      for(const s of layer.values())for(const o of opts){
@@ -774,30 +829,62 @@
        const cost=s.cost+o.cost+(o.key!==undefined&&o.key===s.last?1:0)+((s.seen&o.bit) ? 0.2 : 0);
        // ここから先で費用は減らないので、既に見つけた予定を上回れない経路は広げない。
        if(best&&cost>=best.cost)continue;
-       const key=Math.round(total*100)+'|'+last;
-       if(!next.has(key)||cost<next.get(key).cost)next.set(key,{span:total,cost,last,seen,prev:s,seq:o.seq});
+       const loops=s.loops+o.loop;
+       // 同じ合計でも、しゃべり待ちと移る動画の分け方が違えば収まる速さが違う。分け方もキーに入れて両方残す。
+       const key=Math.round(total*100)+'|'+last+(precise?'|'+Math.round(loops*100):'');
+       if(!next.has(key)||cost<next.get(key).cost)next.set(key,{span:total,loops,cost,last,seen,prev:s,seq:o.seq});
      }
      return next;
    };
-   let best=null;
-   const finish=(layer,check)=>{for(const s of layer.values()){const cost=check(s);if(cost!==null&&(!best||cost<best.cost))best={cost,state:s};}};
-   const fits=s=>{
-     const rate=s.span/budget;
-     if(rate>=range[0]-1e-9&&rate<=range[1]+1e-9)return s.cost+rateCost(rate);
-     return rate>=VIDEO_FIT_RATE[0]-1e-9&&rate<=VIDEO_FIT_RATE[1]+1e-9?s.cost+rateCost(rate)+3:null;
+   const finish=(layer,check)=>{for(const s of layer.values()){const a=check(s);if(a!==null&&(!best||a.cost<best.cost))best={cost:a.cost,state:s,alloc:a};}};
+   // しゃべり待ちを 1.0 倍（VIDEO_LOOP_RATE の間）で流し、移る動画で端数を吸収する分け方。
+   // 移る時間 travel/v（v は VIDEO_FIT_TRAVEL）から、しゃべり待ちの時間 p=budget-travel/v の範囲を出し、
+   // p が loops/loopRate になる loopRate を選ぶ。1.0 があれば必ず 1.0。
+   const loopAlloc=(loops,travel)=>{
+     const [rlo,rhi]=VIDEO_LOOP_RATE,[tlo,thi]=VIDEO_FIT_TRAVEL;
+     if(travel<=1e-9){
+       const rate=loops/budget;
+       return rate>=rlo-1e-9&&rate<=rhi+1e-9?{cost:loopRateCost(rate),loopRate:rate,travelRate:1}:null;
+     }
+     if(loops<=1e-9){
+       const rate=travel/budget;
+       return rate>=tlo-1e-9&&rate<=thi+1e-9?{cost:rateCost(rate),loopRate:1,travelRate:rate}:null;
+     }
+     const pLo=Math.max(0,budget-travel/tlo),pHi=budget-travel/thi;
+     if(pHi<0)return null;
+     const lo=Math.max(pLo,loops/rhi),hi=Math.min(pHi,loops/rlo);
+     if(lo>hi+1e-9)return null;
+     const p=Math.max(lo,Math.min(hi,loops)),loopRate=loops/p,travelRate=travel/(budget-p);
+     return {cost:loopRateCost(loopRate)+rateCost(travelRate),loopRate,travelRate};
    };
-   let layer=extend(new Map([['',{span:0,cost:0,last:null,prev:null,seq:[]}]]),groups);
-   if(!idle)finish(layer,fits);
-   while(layer.size){
-     layer=extend(layer,options);
-     if(idle)finish(layer,s=>budget-s.span>1e-6&&budget-s.span<=cap+1e-9?s.cost:null);
-     layer=extend(layer,groups);
-     if(!idle)finish(layer,fits);
-   }
-   if(!best)return null;
+   // 行って戻る道は、行き先のしゃべり待ちを1本以上流す（往復するだけの道は、身ぶりから離れて戻るだけで不自然）。
+   const fitsLoop=s=>{if(s.loops<=1e-9)return null;const a=loopAlloc(s.loops,s.span-s.loops);return a&&{...a,cost:s.cost+a.cost};};
+   // 旧来：並び全体を同じ速さで流す。1.0 で収まる並びが無いときだけ使う。
+   const fitsWide=s=>{
+     const rate=s.span/budget;
+     if(rate>=range[0]-1e-9&&rate<=range[1]+1e-9)return {cost:s.cost+rateCost(rate),uniform:rate};
+     if(rate>=VIDEO_FIT_RATE[0]-1e-9&&rate<=VIDEO_FIT_RATE[1]+1e-9)return {cost:s.cost+rateCost(rate)+3,uniform:rate};
+     return null;
+   };
+   const fitsIdle=s=>budget-s.span>1e-6&&budget-s.span<=cap+1e-9?{cost:s.cost}:null;
+   const solve=check=>{
+     best=null;
+     let layer=extend(new Map([['',{span:0,loops:0,cost:0,last:null,prev:null,seq:[]}]]),groups);
+     if(!idle)finish(layer,check);
+     while(layer.size){
+       layer=extend(layer,options);
+       if(idle)finish(layer,check);
+       layer=extend(layer,groups);
+       if(!idle)finish(layer,check);
+     }
+     return best;
+   };
+   // legacy は旧来どおり、並び全体を同じ速さで流す。（1.0 の並びで回り道が収まらない発話の立て直し）
+   const found=idle?solve(fitsIdle):precise?(solve(fitsLoop)||solve(fitsWide)):solve(fitsWide);
+   if(!found)return null;
    const seq=[];
-   for(let s=best.state;s;s=s.prev)seq.unshift(...s.seq);
-   return seq;
+   for(let s=found.state;s;s=s.prev)seq.unshift(...s.seq);
+   return {seq,...found.alloc};
  }
  // at で待つ間に行って戻る行き先の候補と、その高さ（低いほど先に選ぶ）。この後に予定のキーフレーム future（特にすぐ次の next）はなるべく避ける。
  function detourChoices(graph,candidates,used,at,future,next){
@@ -837,7 +924,7 @@
      },
    };
  }
- function videoChain(graph,duration,cues){
+ function videoChain(graph,duration,cues,legacy=false){
    const {clips,home,keyframes}=graph;
    const names=Object.keys(keyframes);
    if(names.some(k=>!clips.some(c=>c.from===k&&c.to===k)))return null;
@@ -874,7 +961,7 @@
          let had=next.get(key);
          for(const fill of fillOf(s.at)){
            if(had&&floor>=had.cost)break;
-           const part=split(arrive-s.time,move,fill.span);
+           const part=split(arrive-s.time,move,fill.span,legacy);
            // steps は前の予定とつないだ連結リスト（{step,prev}）。最後に配列へ並べ直す。
            if(part){
              keep(key,{time:arrive,at:to,cost:s.cost+part.cost+timing,
@@ -889,28 +976,66 @@
    // 最後：正面のままなら話し終わりまでしゃべり待ちを等速で流す（途中で待機動画へ切り替わるので、動画の終わりまで延ばさない）。
    // 身ぶりにいるなら、話し終わりの後まで動き続けてから戻る。
    let best=null;
+   // 戻り始めの候補（余韻の時間に入れる）。速さ 1.0 の整数回で入らないときの最後の手段にも使う。
+   const target=duration+VIDEO_FIT_TAIL,[lo,hi]=VIDEO_FIT_TAILS.map(x=>duration+x),ends=[target];
+   for(let x=lo;x<=hi+1e-9;x+=.05)ends.push(x);
    for(const s of states){
      if(s.at===home){if(!best||s.cost<best.cost)best={...s,last:null};continue;}
      // 足す費用はどれも 0 以上なので、s.cost が今の最良より安くなければ選ばれない。
      if(best&&s.cost>=best.cost)continue;
      const back=videoRoute(clips,s.at,home);
      if(!back)continue;
-     const target=duration+VIDEO_FIT_TAIL,[lo,hi]=VIDEO_FIT_TAILS.map(x=>duration+x),ends=[target];
-     for(let x=lo;x<=hi+1e-9;x+=.05)ends.push(x);
-     const o={x:0,rate:0};
-     for(const fill of fillOf(s.at)){
-       // 候補 {x,rate} を配列にせず1つずつ試す（順番は ends、VIDEO_FIT_LAST の順のまま）。
-       const count=fill.span?ends.length+VIDEO_FIT_LAST.length:1;
-       for(let n=0;n<count;n++){
-         if(fill.span){o.x=n<ends.length?ends[n]:s.time+fill.span/VIDEO_FIT_LAST[n-ends.length];o.rate=fill.span/(o.x-s.time);}
-         else{o.x=s.time;o.rate=1;}
-         // 戻り始めは必ず余韻の時間（VIDEO_FIT_TAILS）に入れる。入れられない身ぶりは省く（短い発話で間に合わない身ぶりなど）。
-         if(o.x<lo-1e-9||o.x>hi+1e-9)continue;
-         // 収めるために、最後のしゃべり待ちは VIDEO_FIT_LAST の間で少し遅く・速くしてよい（高くつく）。
-         if(fill.span&&!(o.x>s.time&&o.rate>=VIDEO_FIT_LAST[0]-1e-9&&o.rate<=VIDEO_FIT_LAST[1]+1e-9))continue;
-         const extra=fill.span?(o.rate<VIDEO_FIT_LOOP[0]-1e-9||o.rate>VIDEO_FIT_LOOP[1]+1e-9?3:0):10;
-         const cost=s.cost+extra+(fill.span?rateCost(o.rate):0)+40*(o.x-target)**2;
-         if(!best||cost<best.cost)best={...s,cost,last:{seq:fill.seq,wait:o.x-s.time,route:back,travel:back.reduce((t,c)=>t+span(clips[c]),0)/VIDEO_FIT_RETURN}};
+     const travel=back.reduce((t,c)=>t+span(clips[c]),0)/VIDEO_FIT_RETURN;
+     let found=false;
+     const take=(x,seq,cost)=>{
+       if(!best||cost<best.cost)best={...s,cost,last:{seq,wait:x-s.time,route:back,travel}};
+       found=true;
+     };
+     if(legacy){
+       // 変更前と同じ最後の待ちの選び方（余韻の候補と VIDEO_FIT_LAST の順、費用も同じ）。
+       for(const fill of fillOf(s.at)){
+         const count=fill.span?ends.length+VIDEO_FIT_LAST.length:1;
+         for(let n=0;n<count;n++){
+           const x=fill.span?(n<ends.length?ends[n]:s.time+fill.span/VIDEO_FIT_LAST[n-ends.length]):s.time;
+           const rate=fill.span?fill.span/(x-s.time):1;
+           if(x<lo-1e-9||x>hi+1e-9)continue;
+           if(fill.span&&!(x>s.time&&rate>=VIDEO_FIT_LAST[0]-1e-9&&rate<=VIDEO_FIT_LAST[1]+1e-9))continue;
+           const extra=fill.span?(rate<VIDEO_LOOP_RATE_WIDE[0]-1e-9||rate>VIDEO_LOOP_RATE_WIDE[1]+1e-9?3:0):10;
+           const cost=s.cost+extra+(fill.span?rateCost(rate):0)+40*(x-target)**2;
+           if(!best||cost<best.cost)best={...s,cost,last:{seq:fill.seq,wait:x-s.time,route:back,travel}};
+         }
+       }
+     }else{
+       const [rlo,rhi]=VIDEO_LOOP_RATE;
+       for(const fill of fillOf(s.at)){
+         // しゃべり待ちを置かず、余韻の時間に着いたらすぐ戻る（他に収める並びが無いときだけ。高くつく）。
+         if(!fill.span){
+           if(s.time<lo-1e-9||s.time>hi+1e-9)continue;
+           take(s.time,[],s.cost+10+TAIL_COST*(s.time-target)**2);
+           continue;
+         }
+         // 整数回のしゃべり待ち（span）を速さ rate で流すと、戻り始めは x=s.time+span/rate。x を余韻の時間に入れる
+         // rate の範囲を求め、1.0 で流したときの x と、余韻の目標に最も近い x を試す。
+         const xLo=Math.max(lo,s.time+fill.span/rhi),xHi=Math.min(hi,s.time+fill.span/rlo);
+         if(xLo>xHi+1e-9)continue;
+         const clamp=x=>Math.max(xLo,Math.min(xHi,x));
+         for(const x of new Set([clamp(s.time+fill.span),clamp(target)])){
+           const rate=fill.span/(x-s.time);
+           if(x<=s.time||rate<rlo-1e-9||rate>rhi+1e-9)continue;
+           take(x,fill.seq,s.cost+loopRateCost(rate)+TAIL_COST*(x-target)**2);
+         }
+       }
+       // 1.0（VIDEO_LOOP_RATE）で余韻の時間に収まる並びがこの身ぶりに無いときだけ、旧来の範囲まで速さを変えて収める。
+       // 身ぶりを落とさず、話し終わりからの戻り始め（余韻）の長さも変えないための最後の手段（高くつく）。
+       if(!found){
+         for(const fill of fillOf(s.at)){
+           if(!fill.span)continue;
+           for(const x of ends){
+             const rate=fill.span/(x-s.time);
+             if(x<=s.time||rate<VIDEO_FIT_LAST[0]-1e-9||rate>VIDEO_FIT_LAST[1]+1e-9)continue;
+             take(x,fill.seq,s.cost+5+rateCost(rate)+TAIL_COST*(x-target)**2);
+           }
+         }
        }
      }
    }
@@ -926,14 +1051,21 @@
    let at=home;
    steps.forEach((step,k)=>{
      const upcoming=arrivals[k];
-     let seq=step.seq;
+     let seq=step.seq,fill=null;
      if(seq.length>VIDEO_LOOP_REPEAT_MAX){
-       const range=best.last&&k===steps.length-1?VIDEO_FIT_LAST:VIDEO_FIT_LOOP;
-       seq=variedWait(clips,at,step.wait,detourChoices(graph,candidates,used,at,new Set(arrivals.slice(k)),upcoming),{range})??seq;
+       fill=variedWait(clips,at,step.wait,detourChoices(graph,candidates,used,at,new Set(arrivals.slice(k)),upcoming),
+         {legacy,range:legacy&&k===steps.length-1?VIDEO_FIT_LAST:VIDEO_LOOP_RATE_WIDE});
+       if(fill)seq=fill.seq;
        for(const i of seq)used.add(clips[i].to);
      }
      const total=seqSpan(clips,seq);
-     for(const i of seq)pieces.push({clip:i,distance:span(clips[i]),time:step.wait*span(clips[i])/total});
+     // 行って戻る道では、しゃべり待ちを 1.0 倍（loopRate）で流し、移る動画（travelRate）で端数を吸収する。
+     // 旧来の等速（uniform）や、置き換えられなかった元の並びは、使う範囲に比例して時間を分ける。
+     for(const i of seq){
+       const d=span(clips[i]);
+       const time=fill?d/(clips[i].from===clips[i].to?fill.loopRate??fill.uniform:fill.travelRate??fill.uniform):step.wait*d/total;
+       pieces.push({clip:i,distance:d,time});
+     }
      const move=step.route.reduce((t,c)=>t+span(clips[c]),0);
      for(const i of step.route)pieces.push({clip:i,distance:span(clips[i]),time:step.travel*span(clips[i])/move});
      at=upcoming;used.add(upcoming);
@@ -943,15 +1075,21 @@
      // 話し終わりで待機動画へ切り替わるので、行って戻る道は話し終わりまでに戻りきり、残りを等速のしゃべり待ちで埋める。
      const cap=Array.from({length:VIDEO_LOOP_REPEAT_MAX},(_,i)=>span(clips[order[i%order.length]])).reduce((a,b)=>a+b,0);
      if(duration-t>cap+1e-9){
-       const seq=variedWait(clips,home,duration-t,detourChoices(graph,candidates,used,home,new Set()),{idle:true,cap});
-       for(const i of seq??[]){pieces.push({clip:i,distance:span(clips[i]),time:span(clips[i])});t+=span(clips[i]);}
+       const spare=variedWait(clips,home,duration-t,detourChoices(graph,candidates,used,home,new Set()),{idle:true,cap});
+       for(const i of spare?.seq??[]){pieces.push({clip:i,distance:span(clips[i]),time:span(clips[i])});t+=span(clips[i]);}
      }
      while(t<duration-1e-9){const i=order[k++%order.length],d=Math.min(span(clips[i]),duration-t);pieces.push({clip:i,distance:d,time:d});t+=d;}
    }
    const segments=[];let t=0;
    const rateOf=p=>p.distance/p.time;
+   const loop=pieces.map(p=>clips[p.clip].from===clips[p.clip].to);
+   // 境目の速さ：しゃべり待ち（同じキーフレームに戻る動画）に接する境目は、しゃべり待ちの速さに合わせる。
+   // 加減速は移る動画の中で済ませるので、しゃべり待ちは端から端まで同じ速さ（1.0 倍など）で流れる。
+   const seam=legacy
+     ?(a,b)=>(rateOf(pieces[a])+rateOf(pieces[b]))/2
+     :(a,b)=>loop[a]&&loop[b]?(rateOf(pieces[a])+rateOf(pieces[b]))/2:loop[a]?rateOf(pieces[a]):loop[b]?rateOf(pieces[b]):(rateOf(pieces[a])+rateOf(pieces[b]))/2;
    pieces.forEach((p,k)=>{
-     const from=k?(rateOf(pieces[k-1])+rateOf(p))/2:1,to=k<pieces.length-1?(rateOf(p)+rateOf(pieces[k+1]))/2:1;
+     const from=k?seam(k-1,k):1,to=k<pieces.length-1?seam(k,k+1):1;
      segments.push(eased(p.clip,t,t+p.time,clips[p.clip].in??0,p.distance,from,to));t+=p.time;
    });
    return segments;
@@ -1182,7 +1320,7 @@ function easedAt(s,u){
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,planTimeAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,planTimeAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_LOOP_RATE,VIDEO_FIT_TRAVEL,VIDEO_FIT_EARLY,VIDEO_FIT_LATE,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
