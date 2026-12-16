@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>動画の復号の計測</title>
+<style>
+ body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:20px}
+ canvas{width:240px;height:240px;background:#000;display:block;margin:12px 0}
+ table{border-collapse:collapse;margin:8px 0 20px}
+ td,th{border:1px solid #444;padding:3px 8px;text-align:right}
+ th{background:#222}
+ #status{font-size:18px;color:#ffd479}
+</style>
+<h1>動画の復号の計測</h1>
+<p>このタブを前面に出したまま、終わるまで（約4分）待ってください。終わると結果をサーバーへ保存します。</p>
+<div id="status">準備中…</div>
+<canvas id="view" width="480" height="480"></canvas>
+<div id="summary"></div>
+<script>
+'use strict';
+// 本番（avatar-player.js）と同じく、DOM に入れない muted の動画要素を毎フレーム canvas に描き、
+// currentTime が 0.2 秒より長く進まなかったら止まりと数える。条件:
+//   enc  : orig（今の素材）/ nob（B フレームなしで作り直したもの）
+//   rate : 再生速度 1.0 / 1.3 / 1.6
+//   load : none（ほかの動画に触らない）/ burst（1秒ごとに8本を同時に頭出し。本番の preseek と同じ）/ stagger（同じ8本を1フレーム1本ずつ）
+const RATES=[1,1.3,1.6],LOADS=['none','burst','stagger'],ENCS=['orig','nob'],STALL=.2,LOAD_EVERY=1,SEEK_JUMP=.5;
+const $=id=>document.getElementById(id),view=$('view'),ctx=view.getContext('2d');
+const status=text=>{$('status').textContent=text;};
+const frame=()=>new Promise(r=>requestAnimationFrame(r));
+let seed=20261215;
+const rnd=()=>(seed=(seed*1103515245+12345)%2147483648)/2147483648;
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(rnd()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+function once(el,type,timeout=8000){
+  return new Promise(res=>{
+    const done=ok=>{clearTimeout(timer);el.removeEventListener(type,on);res(ok);};
+    const on=()=>done(true),timer=setTimeout(()=>done(false),timeout);
+    el.addEventListener(type,on);
+  });
+}
+function video(src){return Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src});}
+async function seekTo(v,t){if(Math.abs(v.currentTime-t)<1e-3)return;v.currentTime=t;await once(v,'seeked');}
+function quality(v){const q=v.getVideoPlaybackQuality?.();return q?{dropped:q.droppedVideoFrames,total:q.totalVideoFrames}:{dropped:0,total:0};}
+
+// ほかの動画の頭出し（load の種類ごと）。毎フレーム呼ぶ。
+function loader(load,others){
+  let next=performance.now()/1000;const queue=[];
+  return now=>{
+    if(load==='none')return;
+    if(now>=next){
+      next+=LOAD_EVERY;
+      const targets=others.map(o=>[o,rnd()*Math.max(0,o.duration-.1)]);
+      if(load==='burst')for(const [o,t] of targets)o.currentTime=t;else queue.push(...targets);
+    }
+    if(queue.length){const [o,t]=queue.shift();o.currentTime=t;}
+  };
+}
+
+// 1本を頭から終わりまで rate 倍で流し、止まり・readyState・waiting・進み具合を測る。
+// seek があるときは、流し始めて 0.6 秒後から、終わるたび 0.5 秒おいて SEEK_JUMP 秒先へ飛び、
+// 飛んでから再び進み出すまでの秒数（本番の C の止まりに当たる）を測る。
+async function trial({enc,clip,rate,load,seek=false}){
+  const v=els[enc].active[clip],tick=loader(load,els[enc].others);
+  v.pause();await seekTo(v,0);v.playbackRate=rate;
+  let waits=0;const onWait=()=>waits++;v.addEventListener('waiting',onWait);
+  let presented=0,watching=true;
+  const cb=()=>{if(!watching)return;presented++;v.requestVideoFrameCallback(cb);};
+  v.requestVideoFrameCallback?.(cb);
+  const before=quality(v),start=performance.now()/1000,limit=v.duration/rate*2+2;
+  let last=v.currentTime,lastChange=start,firstMove=null,minReady=4,hidden=false;
+  const stalls=[],seeks=[];
+  let seekAt=seek?start+.6:Infinity,seekStart=null,seekTarget=0;
+  v.play().catch(()=>{});
+  for(;;){
+    await frame();
+    const now=performance.now()/1000;
+    hidden||=document.hidden;
+    tick(now);
+    if(now>=seekAt&&seekStart==null&&v.currentTime+SEEK_JUMP<v.duration-.3){
+      seekTarget=v.currentTime+SEEK_JUMP;seekStart=now;v.currentTime=seekTarget;seekAt=Infinity;
+    }
+    ctx.drawImage(v,0,0,view.width,view.height);
+    minReady=Math.min(minReady,v.readyState);
+    const t=v.currentTime;
+    if(seekStart!=null&&!v.seeking&&t>seekTarget+1e-3){
+      seeks.push(+(now-seekStart).toFixed(3));seekStart=null;seekAt=now+.5;last=t;lastChange=now;
+    }
+    if(t!==last){
+      if(seekStart==null&&now-lastChange>STALL)stalls.push(+(now-lastChange).toFixed(3));
+      if(firstMove==null)firstMove=now-start;
+      last=t;lastChange=now;
+    }
+    if(t>=v.duration-.03||v.ended||now-start>limit)break;
+  }
+  watching=false;v.pause();v.removeEventListener('waiting',onWait);
+  const elapsed=performance.now()/1000-start,after=quality(v);
+  return {enc,clip,rate,load,seek,hidden,elapsed:+elapsed.toFixed(3),
+    stalls:stalls.length,stallTime:+stalls.reduce((a,b)=>a+b,0).toFixed(3),maxStall:stalls.length?Math.max(...stalls):0,
+    minReady,waits,startDelay:+(firstMove??elapsed).toFixed(3),
+    progress:seek?null:+(v.currentTime/(elapsed*rate)).toFixed(3),
+    presentedFps:+(presented/elapsed).toFixed(1),dropped:after.dropped-before.dropped,decoded:after.total-before.total,seeks};
+}
+
+async function refreshRate(){
+  const times=[];for(let i=0;i<61;i++){await frame();times.push(performance.now());}
+  return +(1000*60/(times[60]-times[0])).toFixed(1);
+}
+
+const median=a=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2;};
+function table(head,rows){
+  return '<table><tr>'+head.map(h=>`<th>${h}</th>`).join('')+'</tr>'+rows.map(r=>'<tr>'+r.map(c=>`<td>${c??'-'}</td>`).join('')+'</tr>').join('')+'</table>';
+}
+function summarize(results){
+  const plays=results.filter(r=>!r.seek),seeks=results.filter(r=>r.seek);
+  const rows=[];
+  for(const enc of ENCS)for(const rate of RATES)for(const load of LOADS){
+    const g=plays.filter(r=>r.enc===enc&&r.rate===rate&&r.load===load);
+    rows.push([enc,rate,load,g.reduce((a,r)=>a+r.stalls,0),g.reduce((a,r)=>a+r.stallTime,0).toFixed(2),Math.max(0,...g.map(r=>r.maxStall)).toFixed(3),
+      Math.min(...g.map(r=>r.minReady)),g.reduce((a,r)=>a+r.waits,0),(g.reduce((a,r)=>a+r.progress,0)/g.length).toFixed(3),median(g.map(r=>r.startDelay)).toFixed(3)]);
+  }
+  const seekRows=[];
+  for(const enc of ENCS)for(const load of ['none','burst']){
+    const all=seeks.filter(r=>r.enc===enc&&r.load===load).flatMap(r=>r.seeks);
+    seekRows.push([enc,load,all.length,median(all)?.toFixed(3),all.length?Math.max(...all).toFixed(3):null]);
+  }
+  return '<h2>流したとき（3本の合計）</h2>'+table(['動画','速度','頭出し','止まり回数','止まり秒','最長','readyState最小','waiting','進み/予定','動き出し中央値'],rows)+
+    '<h2>流している途中で0.5秒先へ飛んだとき（1.3倍）</h2>'+table(['動画','頭出し','回数','再び進むまで中央値','最大'],seekRows);
+}
+
+let els;
+async function main(){
+  const {active,others}=await (await fetch('videos/clips.json',{cache:'no-store'})).json();
+  els={};
+  for(const enc of ENCS){
+    const src=name=>`videos/${enc}/${encodeURIComponent(name)}`;
+    els[enc]={active:Object.fromEntries(active.map(n=>[n,video(src(n))])),others:others.map(n=>video(src(n)))};
+  }
+  status('動画を読み込み中…');
+  const all=ENCS.flatMap(e=>[...Object.values(els[e].active),...els[e].others]);
+  await Promise.all(all.map(v=>v.readyState>=4||once(v,'canplaythrough',20000)));
+  const hz=await refreshRate();
+  const plan=[];
+  for(const enc of ENCS)for(const clip of active)for(const rate of RATES)for(const load of LOADS)plan.push({enc,clip,rate,load});
+  shuffle(plan);
+  for(const enc of ENCS)for(const clip of active)for(const load of ['none','burst'])plan.push({enc,clip,rate:1.3,load,seek:true});
+  const results=[];
+  for(const [i,c] of plan.entries()){
+    status(`計測中 ${i+1}/${plan.length}：${c.enc} ${c.clip} ${c.rate}倍 ${c.load}${c.seek?'（飛ぶ）':''}`);
+    results.push(await trial(c));
+  }
+  $('summary').innerHTML=summarize(results);
+  const body={at:new Date().toISOString(),userAgent:navigator.userAgent,refreshHz:hz,elements:all.length,results};
+  const saved=await (await fetch('result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+  status(`終わりました。結果を保存しました：${saved.saved}`+(results.some(r=>r.hidden)?'（途中でタブが隠れた回があります）':''));
+}
+main().catch(e=>status('失敗しました: '+e.message));
+</script>
+</html>

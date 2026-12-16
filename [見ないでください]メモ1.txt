@@ -67,7 +67,8 @@ claude --model claude-opus-5-5 --dangerously-skip-permissions
 
 
 # 課題
-- パフォーマンス
+- 身体が止まってします件。GPU のメモリ使用量が多いため、メモリ使用量を削減する必要があるかも。
+
 
 
 

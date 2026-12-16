@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>本番の再生コードだけで動かす計測</title>
+<style>
+ body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:20px}
+ canvas{width:360px;height:360px;background:#000;display:block;margin:12px 0}
+ table{border-collapse:collapse;margin:8px 0 20px}
+ td,th{border:1px solid #444;padding:3px 8px;text-align:right}
+ th{background:#222}
+ #status{font-size:18px;color:#ffd479}
+</style>
+<h1>本番の再生コード（avatar-player.js）だけで動かす計測</h1>
+<p>「計測を始める」を押したら、このタブを前面に出したまま、終わるまで（約3分）待ってください。小さく声の代わりの音が鳴ります。</p>
+<button id="start">計測を始める</button>
+<div id="status"></div>
+<canvas id="view" width="480" height="480"></canvas>
+<div id="summary"></div>
+<script src="/web/avatar-core.js"></script>
+<script src="/web/avatar-player.js"></script>
+<script>
+'use strict';
+// tv-controller.js の発話の流れ（prepareAvatar → startAvatar → avatarFrame）を、テレビのページ・サーバー・
+// ブラウン管の効果なしで、本番の avatar-player.js / avatar-core.js そのままで回す。
+// ここで止まれば原因は再生コード側、止まらなければテレビのページ側にある。
+const RUNS=12,SECONDS=6,REST=4,RENDER_DELAY=.05,HOME_GRACE=AITuberAvatarCore.HOME_GRACE;
+const $=id=>document.getElementById(id),view=$('view').getContext('2d');
+const status=text=>{$('status').textContent=text;};
+const frame=()=>new Promise(r=>requestAnimationFrame(r));
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+// 声の代わり：4Hz で強弱する雑音（口が開け閉めする）。
+function voice(context,seconds){
+  const rate=context.sampleRate,buffer=context.createBuffer(1,Math.round(rate*seconds),rate),data=buffer.getChannelData(0);
+  for(let i=0;i<data.length;i++){const t=i/rate;data[i]=(Math.random()*2-1)*.3*Math.max(0,Math.sin(Math.PI*4*t))*(t<seconds-.3?1:0);}
+  return buffer;
+}
+
+async function main(){
+  const context=new AudioContext(),gain=context.createGain();
+  gain.gain.value=.05;gain.connect(context.destination);
+  const events=[];
+  AITuberAvatarPlayer.listen((type,event,at)=>events.push({type,...event,at}));
+  status('素材を読み込み中…');
+  const character=await AITuberAvatarPlayer.load('/avatar/rose/manifest.json');
+  const graph=character.video.graph;
+  const tags=Object.entries(graph.keyframes).filter(([k])=>k!==graph.home).map(([,list])=>list[0]);
+  const runs=[];
+  for(let n=0;n<RUNS;n++){
+    const tag=tags[n%tags.length],buffer=voice(context,SECONDS);
+    // prepareAvatar：予定を作り、待機の絵に切り替えて使う動画を頭出しする。
+    const speech=AITuberAvatarPlayer.speech(character,[{gesture:tag,anchor:.3}],buffer,0);
+    AITuberAvatarPlayer.warm(character,null,speech);
+    status(`発話 ${n+1}/${RUNS}：${tag}（待機中）`);
+    await sleep(REST*1000);
+    // startAvatar：描画の準備時間と先行分だけ後ろに音声を予約する。
+    const source=context.createBufferSource();source.buffer=buffer;source.connect(gain);
+    speech.audioStart=context.currentTime+RENDER_DELAY+AITuberAvatarCore.audioDelay(speech);
+    source.start(speech.audioStart);
+    const first=events.length,startedAt=Date.now();
+    status(`発話 ${n+1}/${RUNS}：${tag}`);
+    let overAt=null,hidden=false;
+    for(;;){
+      await frame();
+      hidden||=document.hidden;
+      // avatarPosition と同じ時計（出力の時刻を performance.now で補う）。
+      const ts=context.getOutputTimestamp?.();
+      const audioNow=ts&&ts.contextTime>0?ts.contextTime+(performance.now()-ts.performanceTime)/1000:context.currentTime;
+      const position=audioNow-speech.audioStart,now=performance.now()/1000;
+      const state=AITuberAvatarPlayer.frameState({character,speech},position,now);
+      view.drawImage(AITuberAvatarPlayer.render(character,state),0,0,480,480);
+      if(position>=(speech.end??speech.duration)){
+        overAt??=performance.now();
+        if(performance.now()-overAt<HOME_GRACE*1000&&AITuberAvatarPlayer.catchingUp(character))continue;
+        break;
+      }
+    }
+    // leaveAvatar 後は描かない（本番は待機動画に戻る）。
+    const mine=events.slice(first);
+    runs.push({tag,hidden,ms:Date.now()-startedAt,clips:AITuberAvatarCore.planClips(graph,speech.plan),
+      stalls:mine.filter(e=>e.type==='stall').map(e=>({clip:e.clip,seconds:e.seconds,stuckAt:e.stuckAt,ready:e.ready,rate:e.rate,waits:e.waits})),
+      seeks:mine.filter(e=>e.type==='seek').length,switches:mine.filter(e=>e.type==='switch').length});
+    $('summary').innerHTML='<table><tr><th>回</th><th>身ぶり</th><th>止まり</th><th>止まり秒</th><th>遅れで飛んだ</th><th>切り替えの遅れ</th></tr>'+
+      runs.map((r,i)=>`<tr><td>${i+1}</td><td>${r.tag}</td><td>${r.stalls.length}</td><td>${r.stalls.reduce((a,s)=>a+s.seconds,0).toFixed(2)}</td><td>${r.seeks}</td><td>${r.switches}</td></tr>`).join('')+'</table>';
+  }
+  const body={suite:'player',at:new Date().toISOString(),userAgent:navigator.userAgent,runs,events:events.map(({trace,marks,...e})=>e)};
+  const saved=await (await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+  await context.close();
+  status(`終わりました。結果を保存しました：${saved.saved}`+(runs.some(r=>r.hidden)?'（途中でタブが隠れた回があります）':''));
+}
+$('start').onclick=()=>{$('start').disabled=true;main().catch(e=>status('失敗しました: '+e.message));};
+</script>
+</html>

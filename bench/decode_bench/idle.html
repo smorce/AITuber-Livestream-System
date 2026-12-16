@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>待たせた動画を流し始めたときの止まりの計測</title>
+<style>
+ body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:20px}
+ canvas{width:240px;height:240px;background:#000;display:block;margin:12px 0}
+ table{border-collapse:collapse;margin:8px 0 20px}
+ td,th{border:1px solid #444;padding:3px 8px;text-align:right}
+ th{background:#222}
+ #status{font-size:18px;color:#ffd479}
+</style>
+<h1>待たせた動画を流し始めたときの止まり</h1>
+<p>このタブを前面に出したまま、終わるまで（約4分）待ってください。</p>
+<div id="status">準備中…</div>
+<canvas id="view" width="480" height="480"></canvas>
+<div id="summary"></div>
+<script>
+'use strict';
+// 本番では、発話の初めに使う動画をまとめて頭出しし（preseek）、何秒も止めたまま待たせてから流し始める。
+// 本番の記録では、流し始めて約1.3〜1.5秒後に readyState が 4→2 に落ちて止まっていた。
+// 頭出ししてから流し始めるまでの待ち WAITS 秒だけを変えて、流し始めの止まりを比べる（速さは1.2倍で一定）。
+const WAITS=[0,3,8,15],RATE=1.2,STALL=.2;
+const $=id=>document.getElementById(id),ctx=$('view').getContext('2d');
+const status=text=>{$('status').textContent=text;};
+const frame=()=>new Promise(r=>requestAnimationFrame(r));
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function once(el,type,timeout=8000){
+  return new Promise(res=>{
+    const done=ok=>{clearTimeout(timer);el.removeEventListener(type,on);res(ok);};
+    const on=()=>done(true),timer=setTimeout(()=>done(false),timeout);
+    el.addEventListener(type,on);
+  });
+}
+function video(src){return Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src});}
+
+// 待っている間も、ほかの動画（流し続ける1本）を描き続ける（本番も待機の絵を描き続けている）。
+async function trial(clip,wait,v,filler){
+  v.pause();
+  if(v.currentTime!==0){v.currentTime=0;await once(v,'seeked');}
+  filler.play().catch(()=>{});
+  const until=performance.now()+wait*1000;
+  while(performance.now()<until){await frame();ctx.drawImage(filler,0,0,480,480);}
+  filler.pause();
+  v.playbackRate=RATE;
+  let waits=0,firstWait=null;
+  const start=performance.now()/1000;
+  const onWait=()=>{waits++;firstWait??=performance.now()/1000-start;};
+  v.addEventListener('waiting',onWait);
+  v.play().catch(()=>{});
+  let last=v.currentTime,lastChange=start,minReady=4,hidden=false,firstDrop=null;
+  const stalls=[];
+  for(;;){
+    await frame();
+    const now=performance.now()/1000;
+    hidden||=document.hidden;
+    ctx.drawImage(v,0,0,480,480);
+    if(v.readyState<minReady){minReady=v.readyState;if(v.readyState<4&&now-start>.1)firstDrop??=now-start;}
+    const t=v.currentTime;
+    if(t!==last){if(now-lastChange>STALL)stalls.push([+(lastChange-start).toFixed(3),+(now-lastChange).toFixed(3)]);last=t;lastChange=now;}
+    if(t>=v.duration-.03||v.ended||now-start>v.duration/RATE*2+2)break;
+  }
+  v.pause();v.removeEventListener('waiting',onWait);
+  return {clip,wait,hidden,stalls,stallTime:+stalls.reduce((a,s)=>a+s[1],0).toFixed(3),minReady,waits,
+    firstWait:firstWait==null?null:+firstWait.toFixed(3),firstDrop:firstDrop==null?null:+firstDrop.toFixed(3)};
+}
+
+function table(head,rows){
+  return '<table><tr>'+head.map(h=>`<th>${h}</th>`).join('')+'</tr>'+rows.map(r=>'<tr>'+r.map(c=>`<td>${c??'-'}</td>`).join('')+'</tr>').join('')+'</table>';
+}
+
+async function main(){
+  const {active,others}=await (await fetch('videos/clips.json',{cache:'no-store'})).json();
+  const src=name=>`videos/orig/${encodeURIComponent(name)}`;
+  // 流し始める動画は、条件ごとに別の要素（同じ動画を前の回に流した影響を避ける）。
+  const els=Object.fromEntries(active.flatMap(c=>WAITS.map(w=>[c+'|'+w,video(src(c))])));
+  const filler=Object.assign(video(src(others[0])),{loop:true});
+  status('動画を読み込み中…');
+  await Promise.all([...Object.values(els),filler].map(v=>v.readyState>=4||once(v,'canplaythrough',20000)));
+  const plan=[];
+  for(const wait of WAITS)for(const clip of active)plan.push({clip,wait});
+  const results=[];
+  for(const [i,{clip,wait}] of plan.entries()){
+    status(`計測中 ${i+1}/${plan.length}：${clip} 待ち${wait}秒`);
+    results.push(await trial(clip,wait,els[clip+'|'+wait],filler));
+    $('summary').innerHTML=table(['動画','待ち(秒)','止まり[開始,秒]','止まり秒','ready最小','waiting','最初のwaiting','readyが落ちた時刻'],
+      results.map(r=>[r.clip,r.wait,JSON.stringify(r.stalls),r.stallTime,r.minReady,r.waits,r.firstWait,r.firstDrop]));
+  }
+  const body={suite:'idle',at:new Date().toISOString(),userAgent:navigator.userAgent,rate:RATE,results};
+  const saved=await (await fetch('result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+  status(`終わりました。結果を保存しました：${saved.saved}`+(results.some(r=>r.hidden)?'（途中でタブが隠れた回があります）':''));
+}
+main().catch(e=>status('失敗しました: '+e.message));
+</script>
+</html>
