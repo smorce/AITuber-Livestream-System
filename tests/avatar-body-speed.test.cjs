@@ -4,7 +4,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 const core=require('../web/avatar-core.js');
-const {videoSpeech,videoAt,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_TAILS,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_RATE_MAX}=core;
+const {videoSpeech,videoAt,VIDEO_LOOP_RATE,VIDEO_FIT_LOOP,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_TAILS,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_RATE_MAX}=core;
 
 const CHAIN_CLIPS=[
  {file:'home.mp4',src:'home.mp4',from:'正面',to:'正面',duration:5,fps:24,in:.8,out:4,frames:[[240,240,0,1]]},
@@ -17,8 +17,17 @@ const CHAIN_CLIPS=[
  {file:'a_to_b.mp4',src:'a_to_b.mp4',from:'A',to:'B',duration:2.4,fps:24,frames:[[240,240,0,1]]},
  {file:'b_to_a.mp4',src:'b_to_a.mp4',from:'B',to:'A',duration:2.1,fps:24,frames:[[240,240,0,1]]},
  {file:'loop_b.mp4',src:'loop_b.mp4',from:'B',to:'B',duration:3,fps:24,in:.3,out:2.6,frames:[[240,240,0,1]]},
+ // 予備の身ぶり（長い待ちで行って戻る道に使う）。実素材の VIDEO_LOOP_NEUTRAL と同じ位置づけ。
+ {file:'go_n.mp4',src:'go_n.mp4',from:'正面',to:'palm_up',duration:2.1,fps:24,out:1.5,frames:[[240,240,0,1]]},
+ {file:'ret_n.mp4',src:'ret_n.mp4',from:'palm_up',to:'正面',duration:2,fps:24,out:1.5,frames:[[240,240,0,1]]},
+ {file:'a_to_n.mp4',src:'a_to_n.mp4',from:'A',to:'palm_up',duration:1.9,fps:24,out:1.5,frames:[[240,240,0,1]]},
+ {file:'n_to_a.mp4',src:'n_to_a.mp4',from:'palm_up',to:'A',duration:2,fps:24,out:1.5,frames:[[240,240,0,1]]},
+ {file:'b_to_n.mp4',src:'b_to_n.mp4',from:'B',to:'palm_up',duration:1.7,fps:24,out:1.5,frames:[[240,240,0,1]]},
+ {file:'n_to_b.mp4',src:'n_to_b.mp4',from:'palm_up',to:'B',duration:1.6,fps:24,out:1.5,frames:[[240,240,0,1]]},
+ {file:'loop_n1.mp4',src:'loop_n1.mp4',from:'palm_up',to:'palm_up',duration:3.3,fps:24,in:.5,out:2.7,frames:[[240,240,0,1]]},
+ {file:'loop_n2.mp4',src:'loop_n2.mp4',from:'palm_up',to:'palm_up',duration:4.4,fps:24,in:.8,out:4,frames:[[240,240,0,1]]},
 ];
-const CHAIN_GRAPH={home:'正面',keyframes:{'正面':[],'A':['a'],'B':['b']},clips:CHAIN_CLIPS,mouths:{closed:'m.png'}};
+const CHAIN_GRAPH={home:'正面',keyframes:{'正面':[],'A':['a'],'B':['b'],'palm_up':['palm_up']},clips:CHAIN_CLIPS,mouths:{closed:'m.png'}};
 
 function createHarness(clock,{probe=null}={}){
  const createCanvas=()=>({
@@ -74,25 +83,34 @@ function makeCharacter(createCanvas){
 const close=(a,b,eps=1e-6)=>assert.ok(Math.abs(a-b)<eps,`${a} != ${b}`);
 
 test('体の動画の速さ定数と、代表的な予定（videoSpeech）の rate 分布は規定どおり',()=>{
- assert.deepEqual(VIDEO_FIT_LOOP,[.8,1.1]);
+ // しゃべり待ちは 1.0 倍。±5% は、整数回の尺が合わないときに移る動画で吸収しきれない端数のため。
+ assert.deepEqual(VIDEO_LOOP_RATE,[.95,1.05]);
+ assert.deepEqual(VIDEO_FIT_LOOP,VIDEO_LOOP_RATE);
  assert.equal(VIDEO_FIT_RETURN,1.15);
  assert.equal(VIDEO_FIT_TAIL,.55);
  assert.deepEqual(VIDEO_FIT_TAILS,[.5,1]);
  assert.equal(VIDEO_FIT_EASE,.4);
  assert.deepEqual(VIDEO_FIT_RATE,[.7,1.5]);
+ // 最後の手段（1.0 で余韻の時間に収まる並びが無い短い発話）だけ、旧来の範囲まで許す。
  assert.deepEqual(VIDEO_FIT_LAST,[.7,1.2]);
  assert.equal(VIDEO_RATE_MAX,1.4);
 
- // 標準的な1身ぶり発話（6.5秒）: 入り→しゃべり待ち×2→戻り。
+ // 標準的な1身ぶり発話（6.5秒）: 入り→予備の身ぶりへ行って戻る→戻り。
+ // しゃべり待ちは 1.0 倍。同じしゃべり待ちが3回続くより、予備の身ぶり（palm_up）へ行って戻る道で端数を吸収する。
  const {lead,plan}=videoSpeech(CHAIN_GRAPH,[{gesture:'a',anchor:.26}],6.5);
  close(lead,1);
- assert.equal(plan.length,4);
+ assert.equal(plan.length,5);
+ const loops=plan.filter(s=>CHAIN_CLIPS[s.clip].from===CHAIN_CLIPS[s.clip].to);
+ assert.equal(loops.length,1);
+ for(const s of loops)close(s.rate,1);
  // 予定の速さは VIDEO_FIT_RATE の範囲内で、戻り区間は VIDEO_FIT_RETURN（1.15）前後。
  const rates=[];
  for(let t=0;t<plan.at(-1).end;t+=1/60)rates.push(videoAt(plan,t).rate);
  const mean=rates.reduce((a,x)=>a+x,0)/rates.length;
- close(mean,.895,.01);
+ close(mean,1.08,.01);
  assert.ok(Math.min(...rates)>=VIDEO_FIT_RATE[0]&&Math.max(...rates)<=VIDEO_FIT_RATE[1]);
+ // この発話には 1.0 倍未満の瞬間が無い（入り・行って戻る道は 1.09〜1.12、しゃべり待ちは 1.00、戻りは 1.17）。
+ assert.equal(rates.filter(r=>r<1-1e-9).length,0);
  const ret=plan.at(-1);
  close(videoAt(plan,(ret.start+ret.end)/2).rate,VIDEO_FIT_RETURN,.05);
  // 身ぶりなし（3.4秒）は等速（1.0倍）のまま。

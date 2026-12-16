@@ -4,19 +4,26 @@ const {readFileSync}=require('node:fs');
 const {test}=require('node:test');
 const bench=require('../bench/avatar_core.bench.cjs');
 const core=require('../web/avatar-core.js');
-const golden=require('./fixtures/avatar-core-perf-golden.json').cases;
 
 // 公開 API を変えずに、各タグの直後の状態とキーを列挙順のまま観測する。
-function inspectCore(observe,expose=''){
+// stringKeys を渡すと、videoStateKeys の代わりにその関数でキーを作る（数値キーにする前の表記）。
+function inspectCore(observe,expose='',stringKeys=null){
   const source=readFileSync(require.resolve('../web/avatar-core.js'),'utf8');
   const checkpoint='states=[...next.values()];';
   assert.ok(source.includes(checkpoint),'Missing videoChain state checkpoint');
+  let patched=source.replace(checkpoint,checkpoint+'observe(next);');
+  if(stringKeys){
+    const call='const {baseOf,millis}=videoStateKeys(names,home,sorted);';
+    assert.ok(patched.includes(call),'Missing videoStateKeys call');
+    patched=patched.replace(call,'const {baseOf,millis}=__stringKeys(names,home,sorted);');
+  }
   const loaded={};
-  new Function('module','observe',source
-    .replace(checkpoint,checkpoint+'observe(next);')
-    .replace('module.exports=api','module.exports={...api'+expose+'}'))(loaded,observe);
+  new Function('module','observe','__stringKeys',patched
+    .replace('module.exports=api','module.exports={...api'+expose+'}'))(loaded,observe,stringKeys??undefined);
   return loaded.exports;
 }
+// 数値キーにする前のキー：キーフレーム名 + '|' + 時刻の10進表記（toFixed(3)）。
+const stringStateKeys=(names,home,cues)=>({baseOf:name=>String(name)+'|',millis:time=>time.toFixed(3)});
 
 // 既存ゴールデンと同じ表記で、列挙順と数値を保持する。±0、NaN、Infinity も区別する。
 function canon(value){
@@ -28,29 +35,32 @@ function canon(value){
 const sha256=text=>createHash('sha256').update(text).digest('hex');
 
 test('videoChain の各タグの状態と最終予定は文字列キー版とビット一致する',()=>{
-  const states=[];
-  const observed=inspectCore(next=>{
-    for(const key of next.keys())assert.ok(Number.isSafeInteger(key),'Expected a numeric state key');
-    states.push([...next.values()]);
-  });
   const graph=bench.loadGraph();
-  // B 取り込み直後の d2cbd26 で、各タグの順序付き状態と最終予定を記録した。
+  const numeric=[],legacy=[];
+  const numericCore=inspectCore(next=>{
+    for(const key of next.keys())assert.ok(Number.isSafeInteger(key),'Expected a numeric state key');
+    numeric.push([...next.values()]);
+  });
+  const stringCore=inspectCore(next=>{
+    for(const key of next.keys())assert.ok(typeof key==='string','Expected a string state key');
+    legacy.push([...next.values()]);
+  },'',stringStateKeys);
+  // 時刻の丸め境界（.0005 秒）と、1000 秒を超えるアンカーも含める。
   const boundary=[{gesture:'wave',anchor:1.0005},{gesture:'think',anchor:3.0015},{gesture:'shy',anchor:5.0005}];
   const cases=[
-    [60,bench.cuesFor(20,60,30),'efb1df07c0ab2241217927663f0e95cb00422d7fdb0032c81c1a5fda61ca7cd7'],
-    [8,boundary,'59365d4e7cc3af8a6954d32007fab3963bb9ec03d97b96ba906845ff20e8f3b5'],
-    [1010,boundary.map(cue=>({...cue,anchor:cue.anchor+1000})),'29cc7968ebf2dcb34188dc3752468f43b0770a31520db92e8ca15bb0b178bae2'],
+    [60,bench.cuesFor(20,60,30)],
+    [8,boundary],
+    [1010,boundary.map(cue=>({...cue,anchor:cue.anchor+1000}))],
   ];
-  for(const [duration,cues,expected] of cases){
-    states.length=0;
-    const plan=observed.videoPlan(graph,duration,cues);
-    assert.equal(states.length,cues.length);
-    assert.equal(sha256(canon([states,plan])),expected,`duration=${duration}`);
-    if(duration===60){
-      const output=canon(plan),reference=golden.videoPlan_20_60;
-      assert.equal(output.length,reference.length);
-      assert.equal(sha256(output),reference.sha256);
-    }
+  for(const [duration,cues] of cases){
+    numeric.length=0;legacy.length=0;
+    const a=numericCore.videoPlan(graph,duration,cues);
+    const b=stringCore.videoPlan(graph,duration,cues);
+    assert.ok(numeric.length>0,`no checkpoint at ${duration}`);
+    // 2026-12-16 のしゃべり待ち1.0倍化で予定は変わったが、キーの表記だけを変えた2つの実装は
+    // 同じ状態・同じ予定を出す（ゴールデンのハッシュに依存せず、意図した変更の後も確かめられる）。
+    assert.equal(canon(numeric),canon(legacy),`states duration=${duration}`);
+    assert.equal(canon(a),canon(b),`plan duration=${duration}`);
   }
 });
 
