@@ -1112,11 +1112,12 @@
  }
  // after 秒より後に始まる区間の、再生器ごとに次に使う位置（切り替えの瞬間に飛ぶと待たされるので、前もって合わせておく）。
  // 前の発話で最後まで流した再生器もあるので、頭から使う区間も含める。止めるコマは除く。
- function videoPreseeks(segments,after=-Infinity){
+ // until を渡すと、その時刻より後に始まる区間は含めない（長い発話で、先の区間まで一度に読み始めないため）。
+ function videoPreseeks(segments,after=-Infinity,until=Infinity){
    const seen=new Set(),out=[];
    for(const s of segments){
      const key=s.clip+'/'+(s.slot??0);
-     if(s.hold||s.start<=after||seen.has(key))continue;
+     if(s.hold||s.start<=after||s.start>until||seen.has(key))continue;
      seen.add(key);out.push({clip:s.clip,slot:s.slot??0,offset:s.offset});
    }
    return out;

@@ -73,21 +73,26 @@
    const rest=graph.clips.findIndex(c=>c.from===graph.home);
    if(rest<0)throw new Error('待機（'+graph.home+'）から出る動画がありません');
    const tags=Object.fromEntries(Object.values(graph.keyframes).flat().map(tag=>[tag,[tag]]));
-   const video={graph,mouths,tags,rest,active:null,loaded:[]};
-   // 待機から出る動画は最初の身ぶりですぐ使うので先に読む。
-   graph.clips.forEach((clip,i)=>{if(clip.from===graph.home)clipElement(video,i);});
-   return video;
+  const video={graph,mouths,tags,rest,active:null,loaded:[]};
+  // 待機から出る動画は最初の身ぶりですぐ使うので先に読む。
+  graph.clips.forEach((clip,i)=>{if(clip.from===graph.home)openClip(clipElement(video,i),clip);});
+  return video;
  }
  // 読み込んだ動画は新しく使った順に VIDEO_KEEP 本まで残し、古いものは手放す（全部の組み合わせを持つと重いため）。
  // 1本の動画に再生器を2つまで持つ（slot。同じ動画をまた使うときは、もう一方を前もって次の位置へ合わせておく）。
  const VIDEO_KEEP=40;
+ // 発話の準備で動画を読み始める範囲（予定の今から何秒先まで）。長い発話でも、同時に読み込む本数を数本に抑える。
+ // 予定の全部を一度に読み始めると、再生中の動画の読み込みと取り合いになり、readyState が 2 に落ちてコマが届かなくなる
+ // （2026-12-17 の長い発話の止まり）。読み始めが遅れても、実際に使うのは数秒後なので間に合う。
+ const VIDEO_LOAD_AHEAD=4;
  function clipElement(video,index,slot=0){
    const clip=video.graph.clips[index];
    video.loaded=[index,...video.loaded.filter(i=>i!==index)];
    const first=!clip.elements;
    clip.elements??=[];
    if(!clip.elements[slot]){
-     const element=clip.elements[slot]=Object.assign(document.createElement('video'),{muted:true,playsInline:true,preload:'auto',src:clip.src});
+     // src はまだ入れない（再生器を作っただけでは読み込みは始まらない）。読み込みは openClip で始める。
+     const element=clip.elements[slot]=Object.assign(document.createElement('video'),{muted:true,playsInline:true});
      // 映っている再生器がデータ待ちになった回数（止まりの記録に添える）。
      element.addEventListener('waiting',()=>{if(video.active===element){video.waits=(video.waits??0)+1;mark(5,1);}});
      mark(6,1);
@@ -102,6 +107,13 @@
      });
    }
    return clip.elements[slot];
+ }
+ // 動画の読み込みを始める（src を入れて preload を auto にする）。入れたら true。
+ // clip.src は絶対 URL なので、要素の src（属性を解決した値）とそのまま比べられる。
+ function openClip(element,clip){
+   if(element.src===clip.src)return false;
+   element.preload='auto';element.src=clip.src;
+   return true;
  }
  // 追い出すときに映っていたので残した再生器は、映らなくなった時点で、そのクリップが loaded に無ければ手放す
  // （そのままだと、そのクリップをまた使うまで読み込んだまま残る）。
@@ -129,7 +141,9 @@
    if(character.video){
      const {lead,plan}=videoSpeech(character.video.graph,cues,duration);
      for(const s of plan)clipElement(character.video,s.clip,s.slot);
-     preseek(character.video,plan);
+     // 読み始めるのは予定の始めから VIDEO_LOAD_AHEAD 秒までに入る区間だけ（残りは近づいてから openClip する）。
+     preseek(character.video,plan,-Infinity,VIDEO_LOAD_AHEAD);
+     character.video.loadTo=VIDEO_LOAD_AHEAD;
      const end=Math.max(duration,plan[plan.length-1].end-lead);
      // 口だけを先に出す mouthLead は使わない。体の映像は中割のコマが動きを持ち、口は映っているコマに合わせるので、
      // 先に出すと口だけが頭（頷きなど）より先に動いて見える。音声の遅らせは身ぶりの先行 lead だけで足りる。
@@ -141,13 +155,23 @@
  }
  // 使う再生器を、次に使う位置へ前もって合わせる（前の発話で最後まで流した動画も、毎回合わせ直す）。
  // 発話の始めは全部の区間、切り替えのたびに after 秒より後の区間。映っている動画は飛ばさない（warm で待機の絵に切り替えてから、もう一度合わせる）。
- function preseek(video,plan,after){
+ // until 秒より後に始まる区間はまだ読み始めない（同時に読み込む本数を増やさない）。
+ function preseek(video,plan,after,until=Infinity){
    let count=0;
-   for(const {clip,slot,offset} of videoPreseeks(plan,after)){
+   for(const {clip,slot,offset} of videoPreseeks(plan,after,until)){
      const element=clipElement(video,clip,slot);
+     openClip(element,video.graph.clips[clip]);
      if(element!==video.active&&!element.seeking&&Math.abs(element.currentTime-offset)>1e-3){element.currentTime=offset;count++;}
    }
    if(count)mark(1,count);
+ }
+ // 予定が進んだら、次に使う区間の読み込みをその少し前から始める。同じ範囲を何度も合わせ直さないよう、
+ // 読み始めた先（loadTo）から VIDEO_LOAD_AHEAD の半分だけ進むまでは何もしない。
+ function loadAhead(video,plan,at){
+   if(!plan||!Number.isFinite(at))return;
+   if(video.loadTo!=null&&at<=video.loadTo-VIDEO_LOAD_AHEAD/2)return;
+   preseek(video,plan,at,at+VIDEO_LOAD_AHEAD);
+   video.loadTo=at+VIDEO_LOAD_AHEAD;
  }
  // 目の絵：まばたきを優先し、開いている間は目線（left・right・down）の絵があれば使う。
  // 顔に半目の絵がなければ、まばたきの半目の間も閉じた目にする。顔のない中割のコマは絵のまま。
@@ -254,9 +278,11 @@ function frameState(item,position,now){
      const previous=video.active;
      previous?.pause();video.active=element;
      releaseStale(video,previous);
+     openClip(element,clip);
      if(Math.abs(element.currentTime-state.time)>VIDEO_SEEK||videoSkipsIn(clip,element.currentTime,state.time))element.currentTime=state.time;
-     if(state.plan)preseek(video,state.plan,state.at);
    }
+   // 予定が進んだら、この先で使う再生器を、使う少し前から読み始める（長い発話でも同時に読む本数を増やさない）。
+   loadAhead(video,state.plan,state.at);
    if(state.hold){
      if(!element.paused)element.pause();
      if(!element.seeking&&Math.abs(element.currentTime-state.time)>.03)element.currentTime=state.time;
@@ -533,7 +559,10 @@ function frameState(item,position,now){
      for(const img of Object.values(character.video.mouths))snapshot(img);
      snapshot(render(character,frameState({character,speech:null},-Infinity,0)));
      // 待機の絵に切り替えたので、前の発話で映っていた動画も、これから使う位置へ合わせられる。
-     if(speech?.plan)preseek(character.video,speech.plan);
+     if(speech?.plan){
+       preseek(character.video,speech.plan,-Infinity,VIDEO_LOAD_AHEAD);
+       character.video.loadTo=VIDEO_LOAD_AHEAD;
+     }
      return;
    }
    const scratch=blank(character),ctx=scratch.getContext('2d');
@@ -548,5 +577,5 @@ function frameState(item,position,now){
  function snapshot(canvas){
    if(typeof createImageBitmap==='function')createImageBitmap(canvas).then(bitmap=>bitmap.close(),()=>{});
  }
- window.AITuberAvatarPlayer={load,speech,frameState,render,blend,warm,noteGap,catchingUp,videoEvents:()=>videoEvents,listen:fn=>{videoListener=fn;}};
+ window.AITuberAvatarPlayer={load,speech,frameState,render,blend,warm,noteGap,catchingUp,VIDEO_LOAD_AHEAD,videoEvents:()=>videoEvents,listen:fn=>{videoListener=fn;}};
 })();
