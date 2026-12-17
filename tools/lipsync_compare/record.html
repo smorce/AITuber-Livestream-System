@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>口パク比較：録画</title>
+<style>
+ body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:20px;max-width:1100px}
+ a{color:#8cf}
+ .cols{display:flex;gap:24px;align-items:flex-start}
+ fieldset{border:1px solid #444;margin:0 0 12px;padding:8px 12px}
+ legend{color:#aaa}
+ label{display:block;margin:3px 0}
+ label small{color:#999}
+ canvas{width:480px;height:528px;background:#000;display:block}
+ button{font-size:16px;padding:6px 16px}
+ #status{font-size:18px;color:#ffd479;margin:10px 0;min-height:1.4em}
+ #log{font-size:13px;color:#bbb;max-height:260px;overflow:auto;white-space:pre-wrap}
+ .warn{color:#f88}
+</style>
+<h1>口パク比較：録画</h1>
+<p>定型文を本番の再生コードでしゃべらせ、口の合わせ方ごとに1本ずつ録ります。録っている間は<b>このタブを前に出したまま</b>にしてください（隠れると録画が止まります）。
+録り終わったら <a href="/view" target="_blank">確認ページ</a> で1本ずつ見られます。</p>
+<div class="cols">
+ <div>
+  <fieldset id="variants"><legend>口の合わせ方</legend></fieldset>
+  <fieldset id="presets"><legend>定型文 <button id="all" type="button">全部</button> <button id="none" type="button">外す</button></legend></fieldset>
+  <fieldset><legend>録り方</legend>
+   <label>同じ組み合わせを録る回数 <input id="takes" type="number" min="1" max="5" value="1" style="width:3em"></label>
+   <label><input id="sound" type="checkbox" checked> 録りながらスピーカーで鳴らす</label>
+  </fieldset>
+  <button id="start">録画を始める</button> <button id="stop" disabled>止める</button>
+  <div id="status"></div>
+ </div>
+ <div>
+  <canvas id="view"></canvas>
+  <div id="log"></div>
+ </div>
+</div>
+<script src="/web/avatar-core.js"></script>
+<script src="/web/avatar-player.js"></script>
+<script src="/tool/variants.js"></script>
+<script>
+'use strict';
+// 本番の tv-controller.js と同じ流れ（speech → warm → 音声の予約 → 毎コマ frameState → render）で回し、
+// 口だけを LipsyncVariants.mouthFor で差し替える。体の映像・音声・予約の仕方はどの合わせ方でも同じ。
+// 発話の前と後に、同じ音声の時刻で白い四角とピッ（カチンコ）を入れ、サーバーで録画の映像と音のずれを直す。
+const RENDER_DELAY=.05,HOME_GRACE=AITuberAvatarCore.HOME_GRACE;
+// 白い四角は CLAP_SECONDS 秒、ただし描画が詰まっても最低 CLAP_FRAMES コマは描く（四角を見落とさない）。
+const PRE_ROLL=.8,CLAP_TO_SPEECH=1.2,CLAP_AFTER_END=.6,TAIL=.6,CLAP_SECONDS=.1,CLAP_FRAMES=3,BEEP_SECONDS=.08;
+const $=id=>document.getElementById(id);
+const status=text=>{$('status').textContent=text;};
+const log=(text,warn)=>{const line=document.createElement('div');line.textContent=text;if(warn)line.className='warn';$('log').prepend(line);};
+const frame=()=>new Promise(r=>requestAnimationFrame(r));
+const {VARIANTS,mouthFor}=LipsyncVariants;
+let cfg,stopping=false;
+
+async function json(url,options){
+  const r=await fetch(url,options);
+  if(!r.ok)throw new Error(`${url}: ${r.status} ${await r.text()}`);
+  return r.json();
+}
+async function setup(){
+  cfg=await json('/api/config');
+  const canvas=$('view');canvas.width=cfg.width;canvas.height=cfg.height;
+  for(const v of VARIANTS)$('variants').insertAdjacentHTML('beforeend',
+    `<label><input type="checkbox" name="variant" value="${v.id}" checked> ${v.id}：${v.name} <small>${v.detail}</small></label>`);
+  for(const p of await json('/api/presets'))$('presets').insertAdjacentHTML('beforeend',
+    `<label><input type="checkbox" name="preset" value="${p.index}" checked> ${p.label} <small>${p.text}</small></label>`);
+  $('all').onclick=()=>document.querySelectorAll('[name=preset]').forEach(e=>e.checked=true);
+  $('none').onclick=()=>document.querySelectorAll('[name=preset]').forEach(e=>e.checked=false);
+}
+const checked=name=>[...document.querySelectorAll(`[name=${name}]:checked`)].map(e=>e.value);
+
+function beep(context,out,at){
+  const osc=context.createOscillator(),gain=context.createGain();
+  osc.frequency.value=1000;gain.gain.value=.5;
+  osc.connect(gain);gain.connect(out);osc.start(at);osc.stop(at+BEEP_SECONDS);
+}
+
+// 1本録る。返り値は録画（Blob）と、その間の体の映像の止まり・飛びの数。
+async function take(context,out,character,prepared,buffer,variant){
+  const canvas=$('view'),ctx=canvas.getContext('2d'),[bx,by,bw,bh]=cfg.box;
+  const events=[];
+  AITuberAvatarPlayer.listen((type,event)=>events.push({type,...event}));
+  const speech=AITuberAvatarPlayer.speech(character,prepared.gestures,buffer,0);
+  AITuberAvatarPlayer.warm(character,null,speech);
+  const recDest=context.createMediaStreamDestination();
+  out.connect(recDest);
+  const stream=new MediaStream([...canvas.captureStream(60).getVideoTracks(),...recDest.stream.getAudioTracks()]);
+  const type=['video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+  const recorder=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:10e6,audioBitsPerSecond:192e3});
+  const chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+  const stopped=new Promise(r=>recorder.onstop=r);
+
+  // 音声の時計（本番の avatarPosition と同じく、出力の時刻を performance.now で補う）。
+  const audioNow=()=>{const ts=context.getOutputTimestamp?.();return ts&&ts.contextTime>0?ts.contextTime+(performance.now()-ts.performanceTime)/1000:context.currentTime;};
+  // どの合わせ方でも同じ予約：口を先に出す C・D の分も含めて、本番より長い方の遅らせで待つ。
+  const delay=RENDER_DELAY+Math.max(AITuberAvatarCore.audioDelay(speech),cfg.mouthLead);
+  const draw=(state)=>{
+    ctx.fillStyle='#000';ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.drawImage(AITuberAvatarPlayer.render(character,state),0,0,480,480);
+  };
+  let hidden=false;
+  recorder.start();
+  const t0=context.currentTime,clap1=t0+PRE_ROLL;
+  speech.audioStart=clap1+CLAP_TO_SPEECH;
+  const showAt=speech.audioStart-delay;
+  beep(context,out,clap1);
+  // late：ピッの時刻から、白い四角を最初に描いたコマまでの遅れ（秒）。大きいと揃え方がずれる。
+  const claps=[{at:clap1,frames:0,late:null}];
+  const source=context.createBufferSource();source.buffer=buffer;source.connect(out);source.start(speech.audioStart);
+  let overAt=null;
+  for(;;){
+    await frame();
+    hidden||=document.hidden;
+    const t=audioNow(),now=performance.now()/1000;
+    const playing=t>=showAt,position=playing?t-speech.audioStart:-Infinity;
+    const state=AITuberAvatarPlayer.frameState({character,speech:playing?speech:null},position,now);
+    draw(mouthFor(variant,playing?speech:null,state,position,cfg.mouthLead));
+    let flash=false;
+    for(const c of claps)if(t>=c.at&&(t<c.at+CLAP_SECONDS||c.frames<CLAP_FRAMES)){c.late??=t-c.at;c.frames++;flash=true;}
+    ctx.fillStyle=flash?'#fff':'#000';ctx.fillRect(bx,by,bw,bh);
+    if(claps.length===1&&position>=(speech.end??speech.duration)){
+      overAt??=performance.now();
+      if(!stopping&&performance.now()-overAt<HOME_GRACE*1000&&AITuberAvatarPlayer.catchingUp(character))continue;
+      const at=context.currentTime+CLAP_AFTER_END;beep(context,out,at);claps.push({at,frames:0,late:null});
+    }
+    if(claps.length===2&&claps[1].frames>=CLAP_FRAMES&&t>=claps[1].at+CLAP_SECONDS+TAIL)break;
+  }
+  recorder.stop();await stopped;
+  out.disconnect(recDest);
+  AITuberAvatarPlayer.listen(()=>{});
+  const count=kind=>events.filter(e=>e.type===kind).length;
+  return {blob:new Blob(chunks,{type}),hidden,clapLate:claps.map(c=>+(c.late??-1).toFixed(4)),stalls:count('stall'),seeks:count('seek'),
+    stallSeconds:+events.filter(e=>e.type==='stall').reduce((a,e)=>a+(e.seconds||0),0).toFixed(3)};
+}
+
+// 四角を描くのが1コマ（約17ms）より遅れたら、その録画の揃え方は当てにならない。
+const lateClap=late=>late.some(x=>x<0||x>.02);
+const RETRIES=2;
+async function main(){
+  const variants=VARIANTS.filter(v=>checked('variant').includes(v.id)),presets=checked('preset').map(Number),takes=Math.max(1,Math.min(5,+$('takes').value||1));
+  if(!variants.length||!presets.length)throw new Error('合わせ方と定型文を1つ以上選んでください');
+  const context=new AudioContext();await context.resume();
+  // out → 録画用（take ごとに繋ぐ）と、スピーカー（音を鳴らすときだけ）。
+  const out=context.createGain(),speaker=context.createGain();
+  out.connect(speaker);speaker.connect(context.destination);speaker.gain.value=$('sound').checked?1:0;
+  status('素材を読み込み中…');
+  const character=await AITuberAvatarPlayer.load(cfg.manifest);
+  const {run}=await json('/api/runs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mouthLead:cfg.mouthLead,userAgent:navigator.userAgent})});
+  log(`録画 ${run} を始めました`);
+  const total=presets.length*variants.length*takes;let n=0;
+  for(const index of presets){
+    status(`声を作っています：定型文 ${index+1}（初めての文は1分ほどかかります）`);
+    const prepared=await json(`/api/prepare/${index}`,{method:'POST'});
+    const buffer=await context.decodeAudioData(await (await fetch(prepared.audio)).arrayBuffer());
+    for(let t=1;t<=takes;t++)for(const variant of variants){
+      if(stopping)return context.close().then(()=>status(`止めました（${n}/${total} 本）。`));
+      n++;
+      // 音と映像を揃えきれなかった録画は、同じ名前で録り直す（最後の1回はそのまま残す）。
+      for(let attempt=1;attempt<=RETRIES+1;attempt++){
+        status(`録画中 ${n}/${total}：${prepared.label} × ${variant.id}（${variant.name}）`+(attempt>1?` 録り直し${attempt-1}回目`:''));
+        const r=await take(context,out,character,prepared,buffer,variant);
+        const meta={preset:index,label:prepared.label,text:prepared.text,variant:variant.id,take:t,attempt,hidden:r.hidden,clapLate:r.clapLate,stalls:r.stalls,seeks:r.seeks,stallSeconds:r.stallSeconds};
+        status(`保存中 ${n}/${total}：音と映像のずれを測っています…`);
+        const saved=await json(`/api/upload?run=${run}&meta=${encodeURIComponent(JSON.stringify(meta))}`,{method:'POST',body:r.blob});
+        const sync=saved.sync,bad=!!saved.error||!sync?.verified||r.hidden||lateClap(r.clapLate);
+        log(saved.error?`${saved.file}: 失敗 ${saved.error}`
+          :`${saved.file}: 録画のずれ ${(sync.before.start*1000).toFixed(0)}ms → 直した後 ${(sync.after.start*1000).toFixed(0)}/${(sync.after.end*1000).toFixed(0)}ms ${bad?'要確認':'OK'}`+
+           (r.stalls||r.seeks?`（体の映像：止まり${r.stalls} 飛び${r.seeks}）`:'')+(r.hidden?'（タブが隠れた）':'')+(lateClap(r.clapLate)?`（四角の描画が遅れた ${r.clapLate.map(x=>(x*1000).toFixed(0)).join('/')}ms）`:'')+
+           (bad&&attempt<=RETRIES?' → 録り直します':''),bad);
+        if(!bad||stopping)break;
+      }
+    }
+  }
+  await context.close();
+  status(`終わりました（${total} 本）。確認ページで見られます。`);
+}
+setup().catch(e=>status('読み込めませんでした: '+e.message));
+$('start').onclick=()=>{
+  $('start').disabled=true;$('stop').disabled=false;stopping=false;
+  main().catch(e=>status('失敗しました: '+e.message)).finally(()=>{$('start').disabled=false;$('stop').disabled=true;});
+};
+$('stop').onclick=()=>{stopping=true;$('stop').disabled=true;status('今の1本を録り終えたら止めます…');};
+</script>
+</html>
