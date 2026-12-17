@@ -13,8 +13,8 @@ const shown={clip:'x',opening:.3,mouth:'o',previousMouth:'o',mouthMix:1,jaw:.7};
 const pick=s=>({opening:s.opening,mouth:s.mouth,previousMouth:s.previousMouth??s.previous,mouthMix:s.mouthMix??s.mix,jaw:s.jaw});
 const byId=id=>VARIANTS.find(v=>v.id===id);
 
-test('比べる口の合わせ方は5つで、名前と説明がある',()=>{
- assert.deepEqual(VARIANTS.map(v=>v.id),['A','B','C','D','E']);
+test('比べる口の合わせ方は6つで、名前と説明がある',()=>{
+ assert.deepEqual(VARIANTS.map(v=>v.id),['A','B','C','D','E','F']);
  for(const v of VARIANTS)assert.ok(v.name&&v.detail,v.id);
 });
 
@@ -79,4 +79,35 @@ test('A・Bには動画用の休止判定・幅・あごを持ち込まない',(
   assert.equal(track.widths,null);
   assert.equal(track.quiet,null);
  }
+});
+
+test('Fは文の母音をたどり唇を閉じる。読みがないとEを使う',()=>{
+ const samples=Float32Array.from({length:48000},(_,i)=>.1*Math.sin(i*.03));
+ const buffer={numberOfChannels:1,getChannelData:()=>samples,sampleRate:48000};
+ const current={...core.videoMouthTrack([samples],48000),duration:1};
+ assert.equal(prepareSpeech(byId('F'),current,buffer,[]),current);
+ const track=prepareSpeech(byId('F'),current,buffer,[['na',0,.25],['ni',.25,.5],['mo',.5,.75],['o',.75,1]]);
+ for(const [t,v] of [[.12,'a'],[.35,'i'],[.49,'closed'],[.6,'o'],[.9,'o']]){
+  const state=core.mouthState(track,t);
+  assert.equal(mouthFor(byId('F'),track,state,t,0).mouth,v);
+ }
+});
+
+test('Fのモーラ列を本番の動画再生に渡しても静止画には影響しない',()=>{
+ const scope={window:{},AITuberAvatarCore:core,performance:{now:()=>0},document:{createElement:()=>({
+  readyState:0,currentTime:0,paused:true,addEventListener(){},load(){},pause(){},removeAttribute(){}
+ })}};
+ require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../web/avatar-player.js'),'utf8'),scope);
+ const player=scope.window.AITuberAvatarPlayer;
+ const samples=Float32Array.from({length:24000},(_,i)=>.1*Math.sin(i*.03));
+ const audio={numberOfChannels:1,sampleRate:48000,duration:.5,getChannelData:()=>samples};
+ const graph={home:'正面',keyframes:{正面:[]},clips:[{from:'正面',to:'正面',duration:2}],mouths:{}};
+ const video={video:{graph,mouths:{},tags:{},rest:0,active:null,loaded:[]}};
+ const marks=[['pa',0,.25],['bi',.25,.5]];
+ const track=player.speech(video,[],audio,0,marks);
+ assert.equal(core.mouthState(track,.12).mouth,'a');
+ assert.equal(core.mouthState(track,.23).mouth,'closed');
+ assert.equal(core.mouthState(track,.38).mouth,'i');
+ const still={poses:{neutral:{}},tags:{},calm:['neutral']};
+ assert.deepEqual(player.speech(still,[],audio,0,marks).shapes,player.speech(still,[],audio,0).shapes);
 });

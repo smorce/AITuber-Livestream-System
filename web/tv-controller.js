@@ -191,7 +191,7 @@
  async function prepareAvatar(event,audio){
    const [character,decoded]=await Promise.all([AITuberAvatarPlayer.load(event.manifest),audio]);
    if(!await waitReady(event))return;
-   avatarCharacter=character;avatarSpeech=AITuberAvatarPlayer.speech(character,event.gestures||[],decoded,Number(cfg.mouth_lead)||0);
+   avatarCharacter=character;avatarSpeech=AITuberAvatarPlayer.speech(character,event.gestures||[],decoded,Number(cfg.mouth_lead)||0,event.moras);
    AITuberAvatarPlayer.warm(character,video,avatarSpeech);
    buffer=decoded;machine.prepare(event.id,decoded.duration);loading=null;
    status('● 音声準備完了：待機動画の終端を待機');

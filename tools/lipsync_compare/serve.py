@@ -86,7 +86,16 @@ async def prepare(request):
         wav.write_bytes(audio)
         meta.write_text(json.dumps({'text': shown, 'gestures': gestures or []}, ensure_ascii=False), encoding='utf-8')
     data = json.loads(meta.read_text(encoding='utf-8'))
-    return JSONResponse({'index': index, 'label': items[index]['label'], 'audio': f'/audio/{key}.wav', **data})
+    def alignment():
+        try:
+            from mora import align
+            return align(shown, wav.read_bytes())
+        except (ImportError, RuntimeError, ValueError):
+            return []
+
+    marks = await asyncio.to_thread(alignment)
+    return JSONResponse({'index': index, 'label': items[index]['label'], 'audio': f'/audio/{key}.wav',
+                         'moras': marks, **data})
 
 
 def run_dir(name):

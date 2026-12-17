@@ -341,6 +341,16 @@ def _plan_avatar_utterance(chunks, segments, fill, avatar_cfg):
     return audio, gestures
 
 
+def plan_moras(chunks):
+    # 辞書と解析器は実験を有効にしたときだけ読み込む。音声と身ぶりは失敗時にも再生する。
+    try:
+        from mora import plan
+        return plan(chunks)
+    except Exception:
+        log.exception('Mora alignment unavailable')
+        return []
+
+
 class Hub:
     def __init__(self):
         self.generation = 0
@@ -349,6 +359,7 @@ class Hub:
         self.audio = {}
         self.video = {}
         self.gestures = {}
+        self.moras = {}
         self.video_runtime = VideoRuntime(CONFIG.get('video', {}), ROOT, ROOT / '.runtime/video')
         self.owner = None
         self.ready = False
@@ -370,6 +381,7 @@ class Hub:
         videos = list(self.video)
         self.video.clear()
         self.gestures.clear()
+        self.moras.clear()
         self.reserved.clear()
         self.speech_states.clear()
         self.current = None
@@ -402,6 +414,7 @@ class Hub:
         self.current = None
         self.audio.pop(ident, None)
         self.gestures.pop(ident, None)
+        self.moras.pop(ident, None)
         self.reserved.discard(ident)
         return self.video.pop(ident, None)
 
@@ -443,6 +456,8 @@ class Hub:
             if ident in self.gestures:
                 event.update(mode='avatar', manifest='/' + avatar_config()['manifest'],
                              gestures=self.gestures[ident])
+                if ident in self.moras:
+                    event['moras'] = self.moras[ident]
             try:
                 await owner.send_json(event)
             except (OSError, RuntimeError, WebSocketDisconnect):
@@ -488,8 +503,15 @@ class Hub:
                     else:
                         audio, gestures = _plan_avatar_utterance(chunks, segments, fill, avatar_cfg)
                     if gestures is not None:
+                        marks = []
+                        if avatar_cfg.get('mora_lipsync'):
+                            # 長い返答でも解析だけで再生を待たせ続けない。
+                            with suppress(TimeoutError):
+                                marks = await asyncio.wait_for(asyncio.to_thread(plan_moras, chunks), .05)
                         if generation == self.generation:
                             self.gestures[ident] = gestures
+                            if marks:
+                                self.moras[ident] = marks
                     elif CONFIG.get('video', {}).get('enabled'):
                         self.video_runtime.on_status = runtime_status
                         try:
@@ -540,6 +562,8 @@ async def lifespan(app):
     hub = Hub()
     await asyncio.to_thread(_cleanup_stale_videos, hub.video_runtime)
     await asyncio.to_thread(_preload_avatar_metadata)
+    if avatar_config().get('mora_lipsync'):
+        await asyncio.to_thread(plan_moras, [])
     worker = asyncio.create_task(hub.worker())
     captures = asyncio.create_task(gamebar_report.watch())
     yield

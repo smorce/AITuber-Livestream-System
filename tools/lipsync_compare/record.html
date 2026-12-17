@@ -62,7 +62,7 @@ async function setup(){
   cfg=await json('/api/config');
   const canvas=$('view');canvas.width=cfg.width;canvas.height=cfg.height;
   for(const v of VARIANTS)$('variants').insertAdjacentHTML('beforeend',
-    `<label><input type="checkbox" name="variant" value="${v.id}" ${"ABE".includes(v.id)?"checked":""}> ${v.id}：${v.name} <small>${v.detail}</small></label>`);
+    `<label><input type="checkbox" name="variant" value="${v.id}" ${"AEF".includes(v.id)?"checked":""}> ${v.id}：${v.name} <small>${v.detail}</small></label>`);
   for(const p of await json('/api/presets'))$('presets').insertAdjacentHTML('beforeend',
     `<label><input type="checkbox" name="preset" value="${p.index}" checked> ${p.label} <small>${p.text}</small></label>`);
   $('all').onclick=()=>document.querySelectorAll('[name=preset]').forEach(e=>e.checked=true);
@@ -81,7 +81,7 @@ async function take(context,out,character,prepared,buffer,variant){
   const canvas=$('view'),ctx=canvas.getContext('2d'),[bx,by,bw,bh]=cfg.box;
   const events=[];
   AITuberAvatarPlayer.listen((type,event)=>events.push({type,...event}));
-  const speech=LipsyncVariants.prepareSpeech(variant,AITuberAvatarPlayer.speech(character,prepared.gestures,buffer,0),buffer);
+  const speech=LipsyncVariants.prepareSpeech(variant,AITuberAvatarPlayer.speech(character,prepared.gestures,buffer,0),buffer,prepared.moras);
   AITuberAvatarPlayer.warm(character,null,speech);
   const recDest=context.createMediaStreamDestination();
   out.connect(recDest);
@@ -152,6 +152,7 @@ async function main(){
   for(const index of presets){
     status(`声を作っています：定型文 ${index+1}（初めての文は1分ほどかかります）`);
     const prepared=await json(`/api/prepare/${index}`,{method:'POST'});
+    if(variants.some(v=>v.id==='F')&&!prepared.moras?.length)log(`定型文 ${index} は読み合わせ不可。FはEで再生します`,true);
     const buffer=await context.decodeAudioData(await (await fetch(prepared.audio)).arrayBuffer());
     for(let t=1;t<=takes;t++)for(const variant of variants){
       if(stopping)return context.close().then(()=>status(`止めました（${n}/${total} 本）。`));

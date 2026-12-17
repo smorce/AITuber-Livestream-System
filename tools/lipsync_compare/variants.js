@@ -10,6 +10,7 @@
   {id:'C',name:'音声＋先出し',detail:'口を音声に合わせ、mouth_lead 秒先に出す（12-16 より前の本番）',source:'audio',lead:'config',blip:true},
   {id:'D',name:'音声＋先出し＋しっかり閉じる',detail:'C に加え、音の切れ目の1コマの閉じも浅くせず閉じる',source:'audio',lead:'config',blip:false},
   {id:'E',name:'改良後の本番',detail:'音声に合わせ、母音と音節で縦横を調整',source:'production'},
+  {id:'F',name:'文と音声',detail:'モーラと音の山谷から口を決める',source:'text'},
  ];
  const core=root.AITuberAvatarCore||(typeof require==='function'?require('../../web/avatar-core.js'):null);
 
@@ -23,9 +24,14 @@
   const planned=Number.isFinite(time)?core.planTimeAt(shown,at,time):null;
   return planned==null?position:Math.min(position,planned-speech.lead);
  }
- function prepareSpeech(variant,speech,buffer){
+ function prepareSpeech(variant,speech,buffer,moras){
   if(variant.source==='production')return speech;
   const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i));
+  if(variant.source==='text'){
+   if(!moras?.length)return speech;
+   const track=core.videoMouthTrack(channels,buffer.sampleRate,moras);
+   return {...speech,...track,jaw:core.jawTrack(track.shapes,track.openings)};
+  }
   const {shapes,openings}=core.mouthTrack(channels,buffer.sampleRate);
   const jaw=core.jawTrack(shapes,openings,core.mouthAliases(speech.character.video.graph.mouths));
   return {...speech,shapes,openings,jaw,widths:null,quiet:null};
@@ -37,7 +43,7 @@
  }
  // state は本番の frameState の結果。position は音声の位置（秒）。configLead は config の mouth_lead。
  function mouthFor(variant,speech,state,position,configLead,now){
-  if(variant.source==='production'||!speech)return state;
+  if(variant.source==='production'||variant.source==='text'||!speech)return state;
   if(variant.source==='frame')return {...state,...core.mouthState(speech,oldPosition(speech,position,now))};
   const lead=variant.lead==='config'?configLead:variant.lead;
   const m=variant.blip?core.mouthState({...speech,mouthLead:lead},position):plainMouth(speech,position+lead);

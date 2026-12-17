@@ -207,8 +207,8 @@
  }
  // 休止の両端だけは約10ms刻みで切る。短い谷は従来の浅い閉じに任せる。
  const GATE_RATE=96,VIDEO_FADE=.028;
- function videoMouthTrack(channels,sampleRate){
-   const track=mouthTrack(channels,sampleRate,-40,true);
+ function videoMouthTrack(channels,sampleRate,moras){
+   const track=mouthTrack(channels,sampleRate,-40,true,moras);
    const step=sampleRate/GATE_RATE,length=channels[0]?.length||0;
    const quiet=new Uint8Array(Math.ceil(length/step));
    let start=0;
@@ -220,9 +220,17 @@
      else if(i-start===5)quiet.fill(1,start,i+1);
      else if(i-start>5)quiet[i]=1;
    }
+   // 唇を閉じる子音は母音の直前だけ。速い並びで短い母音を潰さない。
+   for(const [phone,from,to] of moras||[]){
+     const lip=/^[mpb]/.test(phone);
+     if(!lip&&phone!=='cl')continue;
+     const begin=lip?from-Math.min(.042,(to-from)*.4):from;
+     const end=lip?from:Math.min(to,from+.065);
+     quiet.fill(1,Math.max(0,Math.round(begin*GATE_RATE)),Math.round(end*GATE_RATE));
+   }
    return {...track,quiet};
  }
- function mouthTrack(channels,sampleRate,threshold=THRESHOLDS.half,video=false){
+ function mouthTrack(channels,sampleRate,threshold=THRESHOLDS.half,video=false,moras=null){
    const channel=channels[0],length=channel?.length||0,db=[];
    const right=channels.length===2&&channel instanceof Float32Array&&channels[1] instanceof Float32Array?channels[1]:null;
    // RMS は二乗し、母音判定は +0 から加算するので、入力の -0 が残っても結果は同じ。
@@ -244,6 +252,19 @@
    let mixedWindow;
    // 動画では強い子音を谷だけで閉じず、開き幅で強弱を表す。
    const states=video?db.map(d=>d<threshold?'closed':'open'):mouthOpenings(db,threshold);
+   if(moras?.length){
+     // モーラ境界を越えたら次の母音へ。休止と撥音・促音は小さくし、完全な休止は上の判定で閉じる。
+     let index=0;
+     const targets=states.map((state,i)=>{
+       const t=(i+.5)/SHAPE_RATE;
+       while(index+1<moras.length&&t>=moras[index][2])index++;
+       const [phone,from,to]=moras[index];
+       if(state==='closed')return state;
+       if(t<from-.025||t>to+.025||phone==='N'||phone==='cl')return 'half';
+       return phone.slice(-1);
+     });
+     return articulate(targets,db);
+   }
    function classify(segment){
      const vowel=vowelOf(segment,sampleRate);
      // 定型文「何」「まあ」で観測した広い山。直前の LPC 解析の約1.24・1.44 kHz を使う。

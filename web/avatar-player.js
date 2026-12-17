@@ -130,11 +130,11 @@
    return characters.get(manifestUrl);
  }
  // 1回の発話の口の音量区間と姿勢の予定を作る。使えないタグは除く。mouthLead は口だけを先に進める秒数。
- function speech(character,gestures,buffer,mouthLead=0){
+ function speech(character,gestures,buffer,mouthLead=0,moras=null){
    const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i));
    const tags=character.video?character.video.tags:character.tags;
    const cues=gestures.filter(g=>Number.isFinite(g.anchor)&&tags[g.gesture]);
-   const levels=mouthLevels(channels,buffer.sampleRate),{shapes,openings,widths,quiet}=(character.video?videoMouthTrack:mouthTrack)(channels,buffer.sampleRate),duration=buffer.duration;
+   const levels=mouthLevels(channels,buffer.sampleRate),{shapes,openings,widths,quiet}=character.video?videoMouthTrack(channels,buffer.sampleRate,moras):mouthTrack(channels,buffer.sampleRate),duration=buffer.duration;
    // キーフレーム動画：タグの言葉の時刻にそのキーフレームへ着くよう動画をつなぐ。身ぶりは遅れて出るので先行はしない。
    // 最初の身ぶりが間に合わなければ、話し始めを lead 秒遅らせる。予定の時刻は動き出し（音声の lead 秒前）が 0。
    // 話し終わりに待機へ戻りきっていなければ、end まで動画を流してから待機動画に戻す。
