@@ -263,6 +263,21 @@ function frameState(item,position,now){
    return canvas;
  }
  // キーフレーム動画のコマを描き、口の絵をそのコマの顔の位置に重ねる。動画は予定の時刻に合わせて流す。
+ function drawBody(character,video,clip,element,frameNow){
+   const {canvas}=character;
+   // 体の絵と口・あごの位置は、表示中のコマの時刻（shownTime）で同じコマにそろえる（currentTime はコマの間も進み、口が震える）。
+   // 新しいコマが届くまでは描き直さず、口の形だけ音声に合わせて毎回描く。
+   const shown=shownTime(video.frameWatch,element,frameNow,videoFrameTime);
+   if(video.poseElement!==element||video.poseTime!==shown){
+     video.bodyFrame??=blank(character);
+     video.bodyFrame.getContext('2d').drawImage(element,0,0,canvas.width,canvas.height);
+     video.framePose=mouthPoseAt(clip,shown);
+     video.frameMatrix=mouthMatrix(video.framePose,0,0);
+     video.frameWeights=faceWeights(clip,shown);
+     video.chinCenter=video.cheekCenter=null;
+     video.poseElement=element;video.poseTime=shown;video.poseClip=clip;
+   }
+ }
  function renderVideo(character,state){
    const video=character.video,clip=video.graph.clips[state.clip],slot=state.slot??0,element=clip.elements?.[slot]||clipElement(video,state.clip,slot);
    // 切り替えでも、近い位置なら飛ばずに流し始める（読み込み済みの動画は 0 秒の位置にあり、飛ぶと少し待たされる）。
@@ -332,18 +347,7 @@ function frameState(item,position,now){
        }
        video.frameElement=element;video.frameTime=element.currentTime;video.frameClip=clip;
      }
-     // 体の絵と口・あごの位置は、表示中のコマの時刻（shownTime）で同じコマにそろえる（currentTime はコマの間も進み、口が震える）。
-     // 新しいコマが届くまでは描き直さず、口の形だけ音声に合わせて毎回描く。
-     const shown=shownTime(video.frameWatch,element,frameNow,videoFrameTime);
-     if(video.poseElement!==element||video.poseTime!==shown){
-       video.bodyFrame??=blank(character);
-       video.bodyFrame.getContext('2d').drawImage(element,0,0,canvas.width,canvas.height);
-       video.framePose=mouthPoseAt(clip,shown);
-       video.frameMatrix=mouthMatrix(video.framePose,0,0);
-       video.frameWeights=faceWeights(clip,shown);
-       video.chinCenter=video.cheekCenter=null;
-       video.poseElement=element;video.poseTime=shown;video.poseClip=clip;
-     }
+     drawBody(character,video,clip,element,frameNow);
    }
    // 体の映像が止まっていたら、どこで何秒止まったかを残す（再現しにくい止まりを調べるため）。
    if(!!state.homing!==!!video.homing){video.homing=!!state.homing;if(state.homing)mark(8,1);}
