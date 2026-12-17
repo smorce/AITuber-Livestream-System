@@ -12,12 +12,55 @@ function sample(rows,hz,phase=0){
 function steps(rows){
  return rows.slice(1).flatMap((r,i)=>r.file===rows[i].file?[r.i-rows[i].i]:[]);
 }
-module.exports={sample,steps};
+function pair(x,first,last){
+ if(!(x>=first&&x<=last))return null;
+ return [Math.floor(x),Math.ceil(x),x%1];
+}
+module.exports={sample,steps,pair};
 
-const base='http://127.0.0.1:17891',clip='待機→待機_話す1.mp4';
+// 試作は切れ目のない検証区間に限定し、前後の絵をあらかじめメモリに置く。
+async function prepareBlend(file){
+ const bytes=await (await fetch('/frames')).arrayBuffer();
+ const size=480*480*4,first=90,last=400;
+ if(bytes.byteLength!==size*(last-first+1))throw new Error('Incomplete frame data');
+ const frames=[];
+ for(let i=first;i<=last;i++){
+  const pixels=new Uint8ClampedArray(bytes,(i-first)*size,size);
+  frames[i]=await createImageBitmap(new ImageData(pixels,480));
+ }
+ const canvas=document.createElement('canvas');
+ canvas.width=canvas.height=480;
+ const ctx=canvas.getContext('2d');
+ let prev;
+ window.mixBody=(el,pts)=>{
+  if(decodeURIComponent(el.src.split('/').pop())!==file||el.paused||el.seeking){prev=null;return null;}
+  const t=document.timeline.currentTime;
+  // 表示時計から求めた出力時刻を、実コマから大きく離れたときだけ合わせ直す。
+  let x=pts*96;
+  if(prev?.el===el&&pts>=prev.pts&&pts-prev.pts<.05){
+   const predicted=prev.x+(t-prev.t)*.096*el.playbackRate;
+   if(Math.abs(predicted-x)<2)x=predicted;
+  }
+  prev={el,t,x,pts};
+  const indices=window.blendPair(x,first,last);
+  if(!indices)return null;
+  const [a,b,f]=indices;
+  ctx.globalAlpha=1;ctx.drawImage(frames[a],0,0);
+  if(f){ctx.globalAlpha=f;ctx.drawImage(frames[b],0,0);}
+  return {image:canvas,time:x/96};
+ };
+}
+
+const port=process.argv.includes('tvBlend')?17892:17891;
+const base='http://127.0.0.1:'+port,clip='待機→待機_話す1.mp4';
 function serve(req,res){
+ if(req.url==='/frames'&&process.argv.includes('tvBlend')){
+  const ff=require('node:child_process').spawn('ffmpeg',['-loglevel','error','-threads','2','-i',path.join('avatar/rose/videos',clip),'-vf','trim=start_frame=90:end_frame=401','-pix_fmt','rgba','-f','rawvideo','-'],{windowsHide:true});
+  res.writeHead(200,{'Content-Type':'application/octet-stream'});
+  ff.stdout.pipe(res);res.on('close',()=>ff.kill());return;
+ }
  const name=decodeURIComponent(new URL(req.url,base).pathname.slice(1));
- if(name.includes(".env")||!/^(web\/|avatar\/rose\/|[^/]+$)/.test(name)||/\.\.|\\|:|token|key/i.test(name)||!/.(html|js|png|json|mp4|webp)$/i.test(name)){
+ if(name.includes(".env")||!/^(web\/|avatar\/rose\/|[^/]+$)/.test(name)||/\.\.|\\|:|token|key/i.test(name)||!/\.(html|js|png|json|mp4|webp)$/i.test(name)){
   res.writeHead(404).end();return;
  }
  const file=name==='original.mp4'?path.join(process.argv[2],clip):name;
@@ -35,7 +78,7 @@ function serve(req,res){
 function install(){
  window.rows=[];window.seeks=0;
  const meta=new WeakMap();
- let passive=false;
+ let passive=false,loadOnly=false,cost=0;
  function watch(v){
   if(passive)return;
   if(!meta.has(v)){
@@ -62,18 +105,32 @@ function install(){
  const proto=CanvasRenderingContext2D.prototype,draw=proto.drawImage;
  const body=new WeakMap();
  proto.drawImage=function(v,...args){
-  if(v instanceof HTMLVideoElement&&v.src.includes('/rose/videos/'))body.set(this.canvas,frame(v));
+  if(!loadOnly&&v instanceof HTMLVideoElement&&v.src.includes('/rose/videos/')){
+   const start=performance.now();
+   body.set(this.canvas,frame(v));
+   cost+=performance.now()-start;
+  }
   return draw.call(this,v,...args);
  };
  window.track=mode=>{
+  loadOnly=mode.includes("Load");
   passive=mode==="tvPassive";
   const p=AITuberAvatarPlayer,render=p.render;
   p.render=function(c,s){
    if(mode==="tvFresh"&&c.video)c.video.poseTime=null;
-   const out=render(c,s),v=c.video,b=body.get(v?.bodyFrame);
+   cost=0;
+   const start=performance.now();
+   const out=render(c,s);
+   const ms=performance.now()-start-cost,v=c.video;
+   let b=body.get(v?.bodyFrame);
+   if(v?.poseElement&&(loadOnly||v.poseExact)){
+    const el=v.poseElement;
+    if(!loadOnly)watch(el);
+    b={i:Math.round(v.poseTime*96),file:decodeURIComponent(el.src.split('/').pop()),rate:el.playbackRate,...meta.get(el)};
+   }
    const pos=AITuberTV.snapshot().avatar?.position;
-   if(b&&pos>=0&&pos<8&&Number.isFinite(pos)){
-    rows.push({t:document.timeline.currentTime,wall:performance.now(),...b,live:(passive||mode==="tvPair")&&v.active.readyState>=2?frame(v.active).i:undefined,seeks,pos,hold:!!s.hold,plan:s.rate,shown:v.poseTime,seek:!!v.poseElement?.seeking});
+   if(b&&pos>=0&&pos<80&&Number.isFinite(pos)){
+    rows.push({t:document.timeline.currentTime,wall:performance.now(),...b,ms,live:(passive||mode==="tvPair")&&v.active.readyState>=2?frame(v.active).i:undefined,seeks,pos,hold:!!s.hold,plan:s.rate,shown:v.poseTime,seek:!!v.poseElement?.seeking});
    }
    return out;
   };
@@ -84,22 +141,36 @@ async function run(browser,mode){
  page.on('pageerror',e=>console.error(e.message));
  page.on('response',r=>{if(r.status()>=400)console.error(r.url())});
  await page.addInitScript(install);
- let peer;
+ let peer,stalls=0,corrections=0;
+ if(mode==='tvBlend'){
+  await page.addInitScript({content:'window.blendPair='+pair.toString()});
+  const body=fs.readFileSync('web/avatar-player.js','utf8')
+   .replace('const shown=exact?', 'const mix=exact&&window.mixBody?.(element,frame.timestamp/1e6);const shown=mix?mix.time:exact?')
+   .replace('drawImage(exact?frame:element','drawImage(mix?mix.image:exact?frame:element');
+  if(!body.includes('mix.image'))throw new Error('Blend hook missing');
+  await page.route('**/web/avatar-player.js*',r=>r.fulfill({contentType:'text/javascript',body}));
+ }
+ if(mode.includes('Old')){
+  const body=require('node:child_process').execFileSync('git',['show','f8ad245:web/avatar-player.js']);
+  await page.route('**/web/avatar-player.js*',r=>r.fulfill({contentType:'text/javascript',body}));
+ }
  await page.routeWebSocket('**/ws?*',ws=>{
   peer=ws;
-  ws.onMessage(raw=>{if(JSON.parse(raw).type==='ping')ws.send('{"type":"pong"}')});
+  ws.onMessage(raw=>{const e=JSON.parse(raw);if(e.kind==='stall')stalls++;if(e.kind==='seek')corrections++;if(e.type==='ping')ws.send('{"type":"pong"}')});
   ws.send(JSON.stringify({type:'hello',owner:true,generation:0,flag_lead:.3,audio_lead:.15,off_lead:.2,max_idle_overlap:.3}));
  });
  if(mode.startsWith('tv')){
-  const wav=require('node:child_process').execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','sine=frequency=220:duration='+(mode==='tvG'?8:5.135),'-f','wav','-']);
+  const duration=mode.includes('Load')?74:mode.endsWith('G')?8:5.135;
+  const wav=require('node:child_process').execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','sine=frequency=220:duration='+duration,'-f','wav','-'],{maxBuffer:10e6});
   await page.route('**/api/audio/*',r=>r.fulfill({contentType:'audio/wav',body:wav}));
   await page.goto(base+'/ブラウン管TV_配信プラットフォーム.html');
   await page.waitForFunction(()=>window.AITuberTV?.snapshot().device==='running'&&videos.every(v=>v.readyState>=2));
+  if(mode==='tvBlend')await page.evaluate(prepareBlend,clip);
   await page.evaluate(mode=>{track(mode);if(mode==='tv0')state.blur=0;video.currentTime=video.duration-2},mode);
   await page.waitForFunction(()=>!video.seeking);
-  peer.send(JSON.stringify({type:'utterance',id:'smooth',generation:0,mode:'avatar',url:'/api/audio/test',manifest:'/avatar/rose/manifest.json',gestures:mode==='tvG'?[{gesture:'deny',anchor:1},{gesture:'palm_up',anchor:4}]:[]}));
+  peer.send(JSON.stringify({type:'utterance',id:'smooth',generation:0,mode:'avatar',url:'/api/audio/test',manifest:'/avatar/rose/manifest.json',gestures:mode.endsWith('G')?[{gesture:'deny',anchor:1},{gesture:'palm_up',anchor:4}]:[]}));
   await page.waitForFunction(()=>rows.length>0);
-  await page.waitForFunction(()=>AITuberTV.snapshot().id===null);
+  await page.waitForFunction(()=>AITuberTV.snapshot().id===null,null,{timeout:90000});
  }else{
   await page.route(base+'/plain',r=>r.fulfill({contentType:'text/html',body:'<video muted></video>'}));
   await page.goto(base+'/plain');
@@ -108,11 +179,13 @@ async function run(browser,mode){
  }
  const rows=await page.evaluate(()=>rows);
  await page.close();
- console.log(mode,rows.length,rows[0],[...new Set(rows.map(r=>r.file))]);
+ console.log(mode,rows.length,{stalls,corrections});
+ if(!rows.length)throw new Error('Missing frames');
+ Object.assign(rows.at(-1),{stalls,corrections});
  return rows;
 }
 async function main(){
- const server=http.createServer(serve).listen(17891,'127.0.0.1');
+ const server=http.createServer(serve).listen(port,'127.0.0.1');
  try{
   const browser=await require('playwright').chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',args:['--autoplay-policy=no-user-gesture-required']});
   try{

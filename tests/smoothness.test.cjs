@@ -17,3 +17,11 @@ test('96fps を60Hzと165Hzで選ぶ',()=>{
   assert.equal(d.filter(x=>!x).length,n);
  }
 });
+
+test('隣接コマの混合は同じ連続区間の内側に限る',()=>{
+ const {pair}=require('../tools/smoothness.cjs');
+ assert.deepEqual(pair(101.25,100,390),[101,102,.25]);
+ assert.deepEqual(pair(390,100,390),[390,390,0]);
+ assert.equal(pair(390.01,100,390),null);
+ assert.equal(pair(99.99,100,390),null);
+});
