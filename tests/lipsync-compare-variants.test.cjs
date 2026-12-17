@@ -1,7 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const core=require('../web/avatar-core.js');
-const {VARIANTS,mouthFor}=require('../tools/lipsync_compare/variants.js');
+const {VARIANTS,mouthFor,prepareSpeech}=require('../tools/lipsync_compare/variants.js');
 const {mouthState,jawTrack,SHAPE_RATE}=core;
 
 // 開いた口に挟まれた1コマだけの閉じ（4コマ目）と、語尾の閉じ。
@@ -62,4 +62,21 @@ test('Aだけは旧本番と同じく表示の遅れを反映する',()=>{
  const sample={...speech,character:{video},lead:0,plan:[{clip:0,slot:0,start:0,end:1,offset:0,rate:1}]};
  assert.equal(mouthFor(byId('A'),sample,shown,.27,0,1).mouth,'u');
  assert.equal(mouthFor(byId('B'),sample,shown,.27,0,1).mouth,'a');
+});
+
+test('A・Bには動画用の休止判定・幅・あごを持ち込まない',()=>{
+ const samples=Float32Array.from({length:24000},(_,i)=>.2*Math.sin(i*.03));
+ const buffer={numberOfChannels:1,getChannelData:()=>samples,sampleRate:48000};
+ const mouths={i:'i.png',u:'i.png',o:'i.png'};
+ const current={...core.videoMouthTrack([samples],48000),character:{video:{graph:{mouths}}},duration:.5};
+ const old=core.mouthTrack([samples],48000);
+ assert.equal(prepareSpeech(byId('E'),current,buffer),current);
+ for(const id of ['A','B']){
+  const track=prepareSpeech(byId(id),current,buffer);
+  assert.deepEqual(track.shapes,old.shapes);
+  assert.deepEqual(track.openings,old.openings);
+  assert.deepEqual(track.jaw,jawTrack(old.shapes,old.openings,core.mouthAliases(mouths)));
+  assert.equal(track.widths,null);
+  assert.equal(track.quiet,null);
+ }
 });

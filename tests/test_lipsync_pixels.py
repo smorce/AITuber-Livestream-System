@@ -1,4 +1,7 @@
-import numpy as np
+import pytest
+
+np = pytest.importorskip('numpy')
+pytest.importorskip('cv2')
 from tools.lipsync_compare.pixels import analyze, lag, mouth, nose_offset, runs
 
 
