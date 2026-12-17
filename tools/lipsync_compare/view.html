@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>口パク比較：確認</title>
+<style>
+ body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;display:flex;height:100vh}
+ a{color:#8cf}
+ #side{width:330px;overflow:auto;border-right:1px solid #333;padding:12px;box-sizing:border-box;flex:none}
+ #main{flex:1;padding:16px 20px;overflow:auto}
+ select,button,input,textarea{font-size:14px}
+ .group{margin:12px 0 4px;color:#aaa;font-size:13px}
+ .item{display:flex;justify-content:space-between;padding:5px 8px;border-radius:4px;cursor:pointer}
+ .item:hover{background:#222}
+ .item.on{background:#2c3e57}
+ .badge{font-size:12px;border-radius:3px;padding:0 6px}
+ .good{background:#2d6a3e}.slight{background:#7a6a1e}.bad{background:#7a2b2b}
+ #stage{width:min(720px,100%);aspect-ratio:480/528;background:#000;overflow:hidden;position:relative}
+ #stage video{width:100%;height:100%;display:block;transform-origin:50% 50%}
+ #stage.zoom video{transform:scale(2.5)}
+ .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0}
+ .bar button.on{background:#2c3e57;color:#fff}
+ #info{color:#bbb;font-size:14px;line-height:1.6}
+ #info .warn{color:#f88}
+ #text{font-size:20px;color:#fff;margin:6px 0}
+ .rate button{font-size:16px;padding:6px 14px}
+ .rate button.on{outline:3px solid #fff}
+ kbd{background:#333;border-radius:3px;padding:0 4px;font-size:12px}
+ table{border-collapse:collapse;margin-top:8px}
+ td,th{border:1px solid #444;padding:3px 10px;text-align:center}
+</style>
+<div id="side">
+ <div><select id="run"></select></div>
+ <label><input id="blind" type="checkbox"> 目隠し（合わせ方を隠し、順番を混ぜる）</label>
+ <div id="list"></div>
+</div>
+<div id="main">
+ <div id="text"></div>
+ <div id="stage"><video id="video" playsinline preload="auto"></video></div>
+ <div class="bar">
+  <button id="prev" title="↑">◀◀ 前の動画</button>
+  <button id="play" title="スペース">再生／一時停止</button>
+  <button id="back" title="←">◀ 1コマ</button>
+  <button id="fwd" title="→">1コマ ▶</button>
+  <span>速さ</span><button data-rate="1" class="on">1</button><button data-rate=".5">0.5</button><button data-rate=".25">0.25</button>
+  <label><input id="loop" type="checkbox" checked> くり返し</label>
+  <label><input id="zoom" type="checkbox"> 口を拡大（拡大中に動画をクリックした所を中心に）</label>
+  <button id="next" title="↓">次の動画 ▶▶</button>
+ </div>
+ <div class="bar rate">
+  <span>音と口：</span>
+  <button data-rating="good" class="good" title="1">合っている</button>
+  <button data-rating="slight" class="slight" title="2">少しずれる</button>
+  <button data-rating="bad" class="bad" title="3">ずれている</button>
+  <input id="note" placeholder="メモ（例：「えっ」で口が遅い）" style="width:320px">
+ </div>
+ <div id="info"></div>
+ <p style="color:#888;font-size:13px">キー：<kbd>スペース</kbd> 再生 <kbd>←</kbd><kbd>→</kbd> 1コマ <kbd>↑</kbd><kbd>↓</kbd> 前後の動画 <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 評価 <kbd>Z</kbd> 拡大</p>
+ <div id="summary"></div>
+</div>
+<script src="/tool/variants.js"></script>
+<script>
+'use strict';
+const FPS=60,$=id=>document.getElementById(id),video=$('video');
+const VARIANT=Object.fromEntries(LipsyncVariants.VARIANTS.map(v=>[v.id,v]));
+const RATING={good:'合っている',slight:'少しずれる',bad:'ずれている'};
+let index=null,order=[],current=0;
+
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// 目隠しのときの並びは、録画ごとに決まった混ぜ方（開き直しても同じ）。
+function shuffled(list,seed){
+  let s=[...seed].reduce((a,c)=>(a*31+c.charCodeAt(0))>>>0,7);
+  const rand=()=>((s=(s*1664525+1013904223)>>>0)/2**32);
+  const out=list.slice();
+  for(let i=out.length-1;i>0;i--){const j=Math.floor(rand()*(i+1));[out[i],out[j]]=[out[j],out[i]];}
+  return out;
+}
+function arrange(){
+  const blind=$('blind').checked,groups=new Map();
+  for(const v of index.videos.filter(v=>!v.error))(groups.get(v.preset)??groups.set(v.preset,[]).get(v.preset)).push(v);
+  order=[];
+  for(const [preset,list] of [...groups].sort((a,b)=>a[0]-b[0])){
+    const sorted=list.sort((a,b)=>a.variant.localeCompare(b.variant)||a.take-b.take);
+    order.push(...(blind?shuffled(sorted,index.run+preset):sorted));
+  }
+}
+function title(v,i){
+  const n=order.filter(o=>o.preset===v.preset).indexOf(v)+1;
+  return $('blind').checked?`動画 ${n}`:`${v.variant}：${VARIANT[v.variant]?.name??''}${v.take>1?`（${v.take}回目）`:''}`;
+}
+function renderList(){
+  let html='',last=null;
+  order.forEach((v,i)=>{
+    if(v.preset!==last){html+=`<div class="group">${esc(v.label)}</div>`;last=v.preset;}
+    const r=index.ratings[v.file]?.rating;
+    html+=`<div class="item${i===current?' on':''}" data-i="${i}"><span>${esc(title(v,i))}</span>${r?`<span class="badge ${r}">${RATING[r]}</span>`:''}</div>`;
+  });
+  const failed=index.videos.filter(v=>v.error);
+  if(failed.length)html+=`<div class="group">作れなかった録画</div>`+failed.map(v=>`<div style="color:#f88;font-size:12px">${esc(v.file)}: ${esc(v.error)}</div>`).join('');
+  $('list').innerHTML=html;
+  for(const el of $('list').querySelectorAll('.item'))el.onclick=()=>show(+el.dataset.i);
+}
+function renderSummary(){
+  if($('blind').checked){$('summary').innerHTML='<p style="color:#888">目隠しを外すと、合わせ方ごとの評価の集計が出ます。</p>';return;}
+  const rows=Object.values(VARIANT).map(v=>{
+    const mine=index.videos.filter(x=>x.variant===v.id&&!x.error),c={good:0,slight:0,bad:0};
+    for(const x of mine){const r=index.ratings[x.file]?.rating;if(r)c[r]++;}
+    return mine.length?`<tr><td>${v.id}：${esc(v.name)}</td><td>${mine.length}</td><td>${c.good}</td><td>${c.slight}</td><td>${c.bad}</td></tr>`:'';
+  }).join('');
+  $('summary').innerHTML=`<table><tr><th>合わせ方</th><th>本数</th><th>合っている</th><th>少しずれる</th><th>ずれている</th></tr>${rows}</table>`;
+}
+function show(i){
+  if(!order.length){$('text').textContent='この録画には動画がありません';return;}
+  current=(i+order.length)%order.length;
+  const v=order[current],r=index.ratings[v.file]??{};
+  video.src=`/files/${index.run}/${v.file}`;
+  video.playbackRate=+document.querySelector('[data-rate].on').dataset.rate;
+  video.play().catch(()=>{});
+  $('text').textContent=`${v.label}：${v.text}`;
+  const sync=v.sync,blind=$('blind').checked,warn=[];
+  if(!sync?.verified)warn.push('音と映像を揃えきれていません（下の数値を確認）');
+  if(v.hidden)warn.push('録画中にタブが隠れました');
+  if(v.clapLate?.some(x=>x<0||x>.02))warn.push(`白い四角の描画が遅れました（${v.clapLate.map(x=>(x*1000).toFixed(0)).join('/')}ms）。揃え方がずれている可能性があります`);
+  $('info').innerHTML=
+    `<div><b>${esc(title(v,current))}</b>${blind?'':`　${esc(VARIANT[v.variant]?.detail??'')}`}</div>`+
+    `<div>録画の音のずれ ${(sync.before.start*1000).toFixed(0)}ms を直した後：始め ${(sync.after.start*1000).toFixed(0)}ms・終わり ${(sync.after.end*1000).toFixed(0)}ms（1コマ＝17ms 以内なら OK）</div>`+
+    `<div>録画中の体の映像：止まり ${v.stalls} 回（${v.stallSeconds} 秒）・遅れで飛んだ ${v.seeks} 回</div>`+
+    warn.map(w=>`<div class="warn">${w}</div>`).join('');
+  for(const b of document.querySelectorAll('[data-rating]'))b.classList.toggle('on',b.dataset.rating===r.rating);
+  $('note').value=r.note??'';
+  renderList();
+}
+// 同じ評価をもう一度押すと取り消す。
+function rate(rating){
+  return save(index.ratings[order[current].file]?.rating===rating?null:rating);
+}
+async function save(now){
+  const v=order[current];
+  const body={run:index.run,file:v.file,rating:now,note:$('note').value};
+  const res=await fetch('/api/rate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!res.ok){alert('評価を保存できませんでした');return;}
+  index.ratings[v.file]={rating:now,note:body.note};
+  for(const b of document.querySelectorAll('[data-rating]'))b.classList.toggle('on',b.dataset.rating===now);
+  renderList();renderSummary();
+}
+async function loadRun(name){
+  index=await (await fetch(`/api/runs/${name}`)).json();
+  arrange();renderSummary();show(0);
+}
+const step=d=>{video.pause();video.currentTime=Math.max(0,Math.min(video.duration||0,video.currentTime+d/FPS));};
+$('prev').onclick=()=>show(current-1);
+$('next').onclick=()=>show(current+1);
+$('play').onclick=()=>video.paused?video.play():video.pause();
+$('back').onclick=()=>step(-1);
+$('fwd').onclick=()=>step(1);
+$('loop').onchange=()=>video.loop=$('loop').checked;video.loop=true;
+$('zoom').onchange=()=>$('stage').classList.toggle('zoom',$('zoom').checked);
+video.onclick=e=>{
+  if(!$('zoom').checked)return;
+  const box=$('stage').getBoundingClientRect(),o=video.style.transformOrigin.split(' ').map(parseFloat);
+  // 拡大中の見た目の位置から、元の絵の位置に戻して中心にする。
+  const ox=isNaN(o[0])?50:o[0],oy=isNaN(o[1])?50:o[1],s=2.5;
+  const px=((e.clientX-box.left)/box.width*100-ox)/s+ox,py=((e.clientY-box.top)/box.height*100-oy)/s+oy;
+  video.style.transformOrigin=`${px}% ${py}%`;
+};
+for(const b of document.querySelectorAll('[data-rate]'))b.onclick=()=>{
+  for(const x of document.querySelectorAll('[data-rate]'))x.classList.toggle('on',x===b);
+  video.playbackRate=+b.dataset.rate;
+};
+for(const b of document.querySelectorAll('[data-rating]'))b.onclick=()=>rate(b.dataset.rating);
+$('note').onchange=()=>save(index.ratings[order[current].file]?.rating??null);
+$('blind').onchange=()=>{const v=order[current];arrange();current=Math.max(0,order.indexOf(v));renderSummary();show(current);};
+$('run').onchange=()=>loadRun($('run').value);
+document.onkeydown=e=>{
+  if(e.target.tagName==='INPUT'&&e.target.type!=='checkbox')return;
+  const keys={' ':()=>$('play').onclick(),ArrowLeft:()=>step(-1),ArrowRight:()=>step(1),ArrowUp:()=>show(current-1),ArrowDown:()=>show(current+1),
+    '1':()=>rate('good'),'2':()=>rate('slight'),'3':()=>rate('bad'),z:()=>{$('zoom').checked=!$('zoom').checked;$('zoom').onchange();}};
+  if(keys[e.key]){e.preventDefault();keys[e.key]();}
+};
+(async()=>{
+  const runs=await (await fetch('/api/runs')).json();
+  if(!runs.length){$('text').innerHTML='まだ録画がありません。<a href="/">録画ページ</a>で録ってください。';return;}
+  $('run').innerHTML=runs.map(r=>`<option value="${r.run}">${r.created}（${r.count} 本）</option>`).join('');
+  await loadRun(runs[0].run);
+})();
+</script>
+</html>
