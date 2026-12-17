@@ -2,7 +2,7 @@
 // 静止画アバターの素材読み込みとCanvas合成。再生の時刻管理はtv-controller.jsが行う。
 // 描画は 背景 → 姿勢（部品と顔：目・口）。姿勢は話の区切りとタグで選び、前の絵と重ねながら切り替える。
 (function(){
- const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,stallProbe,bufferedAhead,traceRows,markRows,TRACE_SPAN,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,mouthAliases,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
+ const {bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthTrack,videoMouthTrack,openingAt,mouthState,gestureLead,eyesAt,timelineAt,poseTimeline,videoSpeech,videoAt,videoPreseeks,videoSkipsIn,videoStall,stallProbe,bufferedAhead,traceRows,markRows,TRACE_SPAN,videoEventLog,switchLag,frameLag,shownTime,videoFrameTime,homeReturn,videoSeekPlan,jawTrack,videoBreath,faceSpot,faceWeights,mouthPoseAt,mouthMatrix}=AITuberAvatarCore;
  const characters=new Map();
  // 止まりの切り分けスイッチ（テレビのページが URL の ?probe= で入れる）。指定がなければ常に false。
  const probing=name=>!!globalThis.AITuberProbe?.has?.(name);
@@ -134,7 +134,7 @@
    const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i));
    const tags=character.video?character.video.tags:character.tags;
    const cues=gestures.filter(g=>Number.isFinite(g.anchor)&&tags[g.gesture]);
-   const levels=mouthLevels(channels,buffer.sampleRate),{shapes,openings}=mouthTrack(channels,buffer.sampleRate),duration=buffer.duration;
+   const levels=mouthLevels(channels,buffer.sampleRate),{shapes,openings,widths,quiet}=(character.video?videoMouthTrack:mouthTrack)(channels,buffer.sampleRate),duration=buffer.duration;
    // キーフレーム動画：タグの言葉の時刻にそのキーフレームへ着くよう動画をつなぐ。身ぶりは遅れて出るので先行はしない。
    // 最初の身ぶりが間に合わなければ、話し始めを lead 秒遅らせる。予定の時刻は動き出し（音声の lead 秒前）が 0。
    // 話し終わりに待機へ戻りきっていなければ、end まで動画を流してから待機動画に戻す。
@@ -146,7 +146,7 @@
      character.video.loadTo=VIDEO_LOAD_AHEAD;
      const end=Math.max(duration,plan[plan.length-1].end-lead);
      // 動画は音声と同時に口を動かす。身ぶりの準備時間だけを確保する。
-     return {character,gestures:cues,levels,shapes,openings,jaw:jawTrack(shapes,openings,mouthAliases(character.video.graph.mouths)),duration,end,plan,lead,mouthLead:0,audioStart:null};
+     return {character,gestures:cues,levels,shapes,openings,widths,quiet,jaw:jawTrack(shapes,openings),duration,end,plan,lead,mouthLead:0,audioStart:null};
    }
    const seed=Math.round(duration*997);
    const timeline=poseTimeline(levels,duration,{poses:character.poses,tags:character.tags,calm:character.calm,cues,seed});
@@ -196,7 +196,7 @@ function frameState(item,position,now){
      if(!speech)return {clip:video.rest,slot:0,time:video.graph.clips[video.rest].in??0,hold:true,rate:1,
        opening,mouth,previousMouth,mouthMix,jaw,breath,homing:false,homeDone:false};
      return {clip:shown.clip,slot:shown.slot,time:shown.time,hold:shown.hold,rate:shown.rate,plan:speech.plan,at,
-       opening,mouth,previousMouth,mouthMix,jaw,breath,homing:!!home,homeDone:!!home?.done};
+       opening,mouth,previousMouth,mouthMix,jaw,lipWidth:openingAt(speech.widths,position),breath,homing:!!home,homeDone:!!home?.done};
    }
    const pose=playing?timelineAt(speech.timeline,position):{name:'neutral',previous:'neutral',mix:1};
    const eyes=eyesAt(now),gaze=playing?gazeAt(speech.gaze,position):'camera',c=item.character;
@@ -363,18 +363,22 @@ function frameState(item,position,now){
    const mix=state.mouthMix??1,opening=state.opening??1;
    const previous=mouthImage(video,state.previousMouth),current=mouthImage(video,state.mouth);
    const fade=mix<1&&previous!==current;
-   if(fade)drawVideoMouth(ctx,video,mouthPose,previous,state.previousMouth,1,opening);
-   drawVideoMouth(ctx,video,mouthPose,current,state.mouth,fade?mix:1,opening);
+   if(fade)drawVideoMouth(ctx,video,mouthPose,previous,state.previousMouth,1,opening,state.lipWidth);
+   drawVideoMouth(ctx,video,mouthPose,current,state.mouth,fade?mix:1,opening,state.lipWidth);
    ctx.globalAlpha=1;ctx.setTransform(1,0,0,1,0,0);
    character.lastKey=null;canvas.frameVersion++;
    return canvas;
  }
- function drawVideoMouth(ctx,video,pose,image,shape,alpha,opening){
+ function drawVideoMouth(ctx,video,pose,image,shape,alpha,opening,width=1){
    const {width:w,height:h}=image,matrix=video.frameMatrix,c=matrix[0],s=matrix[1];
    ctx.globalAlpha=alpha;
    // 回転と拡大は表示中のコマで共有し、画像サイズとあごの移動をここで反映する。
    ctx.setTransform(c,s,matrix[2],c,pose.x+.5-c*w/2+s*h/2,pose.y+.5-s*w/2-c*h/2);
-   drawMouth(ctx,image,video.mouths.closed,shape,0,0,w,h,opening);
+   // 顔を覆う閉じ口は原寸のまま、開いた絵だけ中心を保って伸縮する。
+   if(shape!=='closed'&&width!==1){
+     if(width<1||opening<1)ctx.drawImage(video.mouths.closed,0,0,w,h);
+     ctx.drawImage(image,w*(1-width)/2,h*(1-opening)/2,w*width,h*opening);
+   }else drawMouth(ctx,image,video.mouths.closed,shape,0,0,w,h,opening);
  }
  // 動画の上で、あご・右の頬の下（画面の右。左の頬は手が触れる身ぶりがあるので動かさない）と、胸（服の中のボタンのまわり）を少しずらす。
  // 位置は口の枠の中心から、基準の絵の画素で（口の大きさ・傾きに合わせる）。手で隠れているコマ（faceWeights）は動かさない。

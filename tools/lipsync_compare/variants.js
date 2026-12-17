@@ -28,7 +28,7 @@
   const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i));
   const {shapes,openings}=core.mouthTrack(channels,buffer.sampleRate);
   const jaw=core.jawTrack(shapes,openings,core.mouthAliases(speech.character.video.graph.mouths));
-  return {...speech,shapes,openings,jaw,widths:null};
+  return {...speech,shapes,openings,jaw,widths:null,quiet:null};
  }
  function plainMouth(speech,at){
   if(!(Number.isFinite(at)&&at<speech.duration))return {opening:1,mouth:'closed',previousMouth:'closed',mouthMix:1,jaw:0};
