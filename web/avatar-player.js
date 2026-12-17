@@ -262,22 +262,27 @@ function frameState(item,position,now){
    ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;
    return canvas;
  }
- // キーフレーム動画のコマを描き、口の絵をそのコマの顔の位置に重ねる。動画は予定の時刻に合わせて流す。
+ // 通知が同じでも動画は先へ進む。絵と座標は取得した1枚から決める。
  function drawBody(character,video,clip,element,frameNow){
    const {canvas}=character;
-   // 体の絵と口・あごの位置は、表示中のコマの時刻（shownTime）で同じコマにそろえる（currentTime はコマの間も進み、口が震える）。
-   // 新しいコマが届くまでは描き直さず、口の形だけ音声に合わせて毎回描く。
-   const shown=shownTime(video.frameWatch,element,frameNow,videoFrameTime);
-   if(video.poseElement!==element||video.poseTime!==shown){
+   let frame;
+   if(typeof VideoFrame==='function'){
+     try{frame=new VideoFrame(element);}catch{/* 取得できないときは従来の描画に戻す。 */}
+   }
+   try{
+     const exact=Number.isFinite(frame?.timestamp);
+     const shown=exact?frame.timestamp/1e6:shownTime(video.frameWatch,element,frameNow);
+     if(video.poseElement===element&&video.poseClip===clip&&video.poseTime===shown&&video.poseExact===exact)return;
      video.bodyFrame??=blank(character);
-     video.bodyFrame.getContext('2d').drawImage(element,0,0,canvas.width,canvas.height);
+     video.bodyFrame.getContext('2d').drawImage(exact?frame:element,0,0,canvas.width,canvas.height);
      video.framePose=mouthPoseAt(clip,shown);
      video.frameMatrix=mouthMatrix(video.framePose,0,0);
      video.frameWeights=faceWeights(clip,shown);
      video.chinCenter=video.cheekCenter=null;
-     video.poseElement=element;video.poseTime=shown;video.poseClip=clip;
-   }
+     video.poseElement=element;video.poseTime=shown;video.poseClip=clip;video.poseExact=exact;
+   }finally{frame?.close();}
  }
+ // キーフレーム動画のコマを描き、口の絵をそのコマの顔の位置に重ねる。動画は予定の時刻に合わせて流す。
  function renderVideo(character,state){
    const video=character.video,clip=video.graph.clips[state.clip],slot=state.slot??0,element=clip.elements?.[slot]||clipElement(video,state.clip,slot);
    // 切り替えでも、近い位置なら飛ばずに流し始める（読み込み済みの動画は 0 秒の位置にあり、飛ぶと少し待たされる）。
