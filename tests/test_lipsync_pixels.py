@@ -41,3 +41,12 @@ def test_nose_offset():
     g[188:192, 235:237] = 160
     assert nose_offset(g, 237, 210) == (1, 20)
     assert np.isnan(nose_offset(g, 0, 0)).all()
+
+
+def test_width_and_steady_shape():
+    from tools.lipsync_compare.pixels import steady_ms
+    g = np.full((480, 480), 250, np.uint8)
+    g[200:210, 225:247] = 150
+    assert mouth(g)[4] == 22
+    assert steady_ms([10, 11, 12, 13, 0, 10], [21, 22, 21, 21, 0, 21]) == 50
+    assert steady_ms([10, 10, 10, 10], [16, 18, 20, 22]) == 33

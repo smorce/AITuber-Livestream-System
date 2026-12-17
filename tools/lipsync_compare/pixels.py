@@ -28,11 +28,11 @@ def mouth(g):
     # 鼻・顎の輪郭や窓の端にかかった連結成分を除く
     mask = (g[164:254, 180:300] < 225).astype(np.uint8)
     stats = cv2.connectedComponentsWithStats(mask)[2][1:]
-    candidates = [(int(a), int(h), x+w/2+180, y+h/2+164)
+    candidates = [(int(a), int(h), x+w/2+180, y+h/2+164, int(w))
                   for x, y, w, h, a in stats
                   if 9 <= w <= 34 and 4 <= h <= 26 and a >= 38
                   and 0 < x < 120-w and 0 < y < 90-h and y+h/2 >= 19]
-    return max(candidates, default=(0, 0, 0, 0))
+    return max(candidates, default=(0, 0, 0, 0, 0))
 
 
 def nose_offset(g, x, y):
@@ -62,8 +62,8 @@ def frames(path):
         body = np.hstack([g[:440:2, :160:2], g[:440:2, 320::2]])
         diff = 0 if prev is None else cv2.absdiff(body, prev).mean()
         prev = body
-        a, h, x, y = mouth(g)
-        rows.append((a, h, x, y, diff, g[490:520, 450:].mean(), *nose_offset(g, x, y)))
+        a, h, x, y, width = mouth(g)
+        rows.append((a, h, x, y, diff, g[490:520, 450:].mean(), *nose_offset(g, x, y), width))
     v.release()
     samples = np.frombuffer(pcm, '<f4')
     audio = np.zeros(len(rows)*800)
@@ -86,6 +86,23 @@ def frames(path):
 
 def ms(n):
     return round(n*1000/60)
+
+
+def steady_ms(heights, widths):
+    """縦横とも範囲が2画素以内に収まる最長の連続開口。"""
+    longest = 0
+    for i, h in enumerate(heights):
+        if not h:
+            continue
+        lo = hi = h
+        left = right = widths[i]
+        for j in range(i, len(heights)):
+            lo, hi = min(lo, heights[j]), max(hi, heights[j])
+            left, right = min(left, widths[j]), max(right, widths[j])
+            if not heights[j] or hi-lo > 2 or right-left > 2:
+                break
+            longest = max(longest, j-i+1)
+    return ms(longest)
 
 
 def analyze(data):
@@ -128,9 +145,9 @@ def extract(folder, out):
         path = folder/item['file']
         data = frames(path).round(4)
         np.savetxt(out/(path.stem+'.csv'), data, delimiter=',',
-                   header='area,height,x,y,body,flash,db,vowel,dx,dy', fmt='%.4f')
+                   header='area,height,x,y,body,flash,db,vowel,dx,dy,width', fmt='%.4f')
         summary.append(dict(name=path.stem, stalls=item['stalls'], seeks=item['seeks'],
-                            **analyze(data)))
+                            steady=steady_ms(data[:, 1], data[:, 10]), **analyze(data)))
     with (out/'summary.csv').open('w', newline='', encoding='utf8') as f:
         writer = csv.DictWriter(f, fieldnames=summary[0])
         writer.writeheader()
