@@ -62,7 +62,7 @@ async function setup(){
   cfg=await json('/api/config');
   const canvas=$('view');canvas.width=cfg.width;canvas.height=cfg.height;
   for(const v of VARIANTS)$('variants').insertAdjacentHTML('beforeend',
-    `<label><input type="checkbox" name="variant" value="${v.id}" checked> ${v.id}：${v.name} <small>${v.detail}</small></label>`);
+    `<label><input type="checkbox" name="variant" value="${v.id}" ${"ABE".includes(v.id)?"checked":""}> ${v.id}：${v.name} <small>${v.detail}</small></label>`);
   for(const p of await json('/api/presets'))$('presets').insertAdjacentHTML('beforeend',
     `<label><input type="checkbox" name="preset" value="${p.index}" checked> ${p.label} <small>${p.text}</small></label>`);
   $('all').onclick=()=>document.querySelectorAll('[name=preset]').forEach(e=>e.checked=true);
@@ -81,7 +81,7 @@ async function take(context,out,character,prepared,buffer,variant){
   const canvas=$('view'),ctx=canvas.getContext('2d'),[bx,by,bw,bh]=cfg.box;
   const events=[];
   AITuberAvatarPlayer.listen((type,event)=>events.push({type,...event}));
-  const speech=AITuberAvatarPlayer.speech(character,prepared.gestures,buffer,0);
+  const speech=LipsyncVariants.prepareSpeech(variant,AITuberAvatarPlayer.speech(character,prepared.gestures,buffer,0),buffer);
   AITuberAvatarPlayer.warm(character,null,speech);
   const recDest=context.createMediaStreamDestination();
   out.connect(recDest);
@@ -115,7 +115,7 @@ async function take(context,out,character,prepared,buffer,variant){
     const t=audioNow(),now=performance.now()/1000;
     const playing=t>=showAt,position=playing?t-speech.audioStart:-Infinity;
     const state=AITuberAvatarPlayer.frameState({character,speech:playing?speech:null},position,now);
-    draw(mouthFor(variant,playing?speech:null,state,position,cfg.mouthLead));
+    draw(mouthFor(variant,playing?speech:null,state,position,cfg.mouthLead,now));
     let flash=false;
     for(const c of claps)if(t>=c.at&&(t<c.at+CLAP_SECONDS||c.frames<CLAP_FRAMES)){c.late??=t-c.at;c.frames++;flash=true;}
     ctx.fillStyle=flash?'#fff':'#000';ctx.fillRect(bx,by,bw,bh);

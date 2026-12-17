@@ -13,13 +13,13 @@ const shown={clip:'x',opening:.3,mouth:'o',previousMouth:'o',mouthMix:1,jaw:.7};
 const pick=s=>({opening:s.opening,mouth:s.mouth,previousMouth:s.previousMouth??s.previous,mouthMix:s.mouthMix??s.mix,jaw:s.jaw});
 const byId=id=>VARIANTS.find(v=>v.id===id);
 
-test('比べる口の合わせ方は4つで、名前と説明がある',()=>{
- assert.deepEqual(VARIANTS.map(v=>v.id),['A','B','C','D']);
+test('比べる口の合わせ方は5つで、名前と説明がある',()=>{
+ assert.deepEqual(VARIANTS.map(v=>v.id),['A','B','C','D','E']);
  for(const v of VARIANTS)assert.ok(v.name&&v.detail,v.id);
 });
 
-test('A は今の口（体のコマに合わせた口）をそのまま使う',()=>{
- assert.deepEqual(mouthFor(byId('A'),speech,shown,3.5/SHAPE_RATE,.15),shown);
+test('E は改良後の本番をそのまま使う',()=>{
+ assert.deepEqual(mouthFor(byId('E'),speech,shown,3.5/SHAPE_RATE,.15),shown);
 });
 
 test('B は口を音声の位置に合わせ、先に出さない',()=>{
@@ -48,10 +48,18 @@ test('D は C と同じ時刻で、1コマだけの閉じもしっかり閉じ�
  assert.deepEqual(pick(mouthFor(byId('D'),speech,shown,open,lead)),pick(mouthFor(byId('C'),speech,shown,open,lead)));
 });
 
-test('音声が終わったら、どの合わせ方でも口は閉じる（A は今の口のまま）',()=>{
- for(const id of ['B','C','D'])assert.equal(mouthFor(byId(id),speech,shown,speech.duration+.01,.15).mouth,'closed',id);
+test('音声が終わったら、どの合わせ方でも口は閉じる（E は本番で処理）',()=>{
+ for(const id of ['A','B','C','D'])assert.equal(mouthFor(byId(id),speech,shown,speech.duration+.01,.15).mouth,'closed',id);
 });
 
 test('話していないとき（speech なし）は今の口のまま',()=>{
  for(const v of VARIANTS)assert.deepEqual(mouthFor(v,null,shown,0,.15),shown);
+});
+
+test('Aだけは旧本番と同じく表示の遅れを反映する',()=>{
+ const element={currentTime:.27};
+ const video={active:element,frameWatch:{element,fresh:true,mediaTime:.1,at:1},graph:{clips:[{elements:[element]}]}};
+ const sample={...speech,character:{video},lead:0,plan:[{clip:0,slot:0,start:0,end:1,offset:0,rate:1}]};
+ assert.equal(mouthFor(byId('A'),sample,shown,.27,0,1).mouth,'u');
+ assert.equal(mouthFor(byId('B'),sample,shown,.27,0,1).mouth,'a');
 });

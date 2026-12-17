@@ -108,10 +108,10 @@ function videoItem({mediaTime,watch=true,plan}={}){
    plan:plan??[{clip:0,slot:0,offset:0,start:0,end:2,hold:false,rate:1}]}};
 }
 
-test('動画の口は、音声の時計ではなく、実際に映っているコマ（表示コマの知らせの時刻）に合わせる',()=>{
+test('動画の口は、表示コマが遅れても音声の時計に合わせる',()=>{
  const {frameState}=videoScope();
- // 音声は 1.01 秒（24 コマ目＝い）だが、映っているコマは 0.91 秒（21 コマ目＝あ）。口は映っている絵に合わせる。
- assert.equal(frameState(videoItem({mediaTime:.91}),1.01,1).mouth,'a');
+ // 音声は 1.01 秒（24 コマ目＝い）だが、映っているコマは 0.91 秒（21 コマ目＝あ）。口は音声を追う。
+ assert.equal(frameState(videoItem({mediaTime:.91}),1.01,1).mouth,'i');
  assert.equal(frameState(videoItem({mediaTime:1.01}),1.01,1).mouth,'i');
  // 映っているコマが音声より先のときは、口を音より先に出さない（音声は 0.99 秒＝あ、コマは 1.11 秒＝い）。
  assert.equal(frameState(videoItem({mediaTime:1.11}),.99,1).mouth,'a');
