@@ -25,7 +25,9 @@
    let text='音声：'+(label||state.phase);
    if(!connected&&!terminal.has(state.phase))text='音声：接続断・現在の状態を確認できません（再接続中）';
    if(['loading','synthesizing','retrying_cpu'].includes(state.phase)&&state.total)text+=` · ${state.completed||0}/${state.total}文 完了`;
-   if(!terminal.has(state.phase)&&state.created_at)text+=` · 経過${Math.max(0,Math.floor(Date.now()/1000-state.created_at))}秒`;
+   // 経過は待ち行列に並んだ時刻ではなく、その段階に入ってからの秒数で出す。
+   const since=state.phase_started_at||state.created_at;
+   if(!terminal.has(state.phase)&&since)text+=` · 経過${Math.max(0,Math.floor(Date.now()/1000-since))}秒`;
    if(state.warning)text+=' · '+state.warning;
    if(state.device)text+=' · '+state.device;
    if(state.phase==='failed'&&state.message)text+=' · '+state.message;

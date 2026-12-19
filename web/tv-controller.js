@@ -16,7 +16,7 @@
  let previous=0,custom=false,socket=null,owner=false,generation=0,loading=null;
  let cfg={flag_lead:.3,audio_lead:.15,off_lead:.2,max_idle_overlap:.3};
  let machine=new PlaybackState(cfg),context=null,source=null,buffer=null;
- let startedAt=0,overlapAt=0,lastTick=performance.now(),lastAudioTick=0,hitches=0,heartbeatAt=0,lastReady=null,guardTimer=null,internalSeekUntil=0;
+ let startedAt=0,overlapAt=0,lastTick=performance.now(),lastAudioTick=0,hitches=0,pingsSincePong=0,lastReady=null,guardTimer=null,internalSeekUntil=0;
  const seen=new Set();
  let generated=false,generatedStarted=false,activeEvent=null;
  // 静止画アバター：avatarSpeechは準備済み・再生中の発話、avatarCharacterは表示中のキャラクター。
@@ -152,10 +152,10 @@
  async function receive(event){
    if(event.type==='hello'){
      owner=event.owner;generation=event.generation;cfg=event;machine.config=cfg;
-     lastReady=null;send({type:'ping'});updateReady();
+     lastReady=null;pingsSincePong++;send({type:'ping'});updateReady();
      if(!owner)status('プレビュー：音声再生なし');
    }
-   if(event.type==='pong')heartbeatAt=performance.now();
+   if(event.type==='pong')pingsSincePong=0;
    if(event.type==='role'){if(owner&&!event.owner)cancel('cancelled',false);owner=event.owner;claimDenied=false;lastReady=null;updateReady();if(owner)status('● 音声再生先：このTV');}
    if(event.type==='claim_denied'){claimDenied=true;updateReady();}
    if(event.type==='clear'){cancel('cancelled',false);generation=event.generation;setTimeout(resumeIdle,50);}
@@ -270,7 +270,10 @@
      else if(gap>300)hitches++;
    }
    lastTick=now;lastAudioTick=audioNow;
-   if(owner&&heartbeatAt&&now-heartbeatAt>2500&&(machine.id||loading))fail('Playback connection timed out');
+   // 応答が止まったかは「送った ping に pong が返らないまま何回たまったか」で見る。
+   // 壁時計との差だけで見ると、素材の読み込みなどでメインスレッドが数秒止まっただけでも
+   // タイムアウト扱いになる（実マイク確認で初回の文節がこれで失敗した）。
+   if(owner&&pingsSincePong>=6&&(machine.id||loading))fail('Playback connection timed out');
    if(generated&&video!==speechVideo&&!machine.id&&!loading&&!pendingTransition)restoreSpeech();
    // 次の待機動画が動き出したら、アバターを薄くしながら動画へ戻す（消すのはavatarFrame）。
    if(avatarVisible&&!avatarSpeech&&!pendingTransition&&!video.paused&&avatarFade?.direction!=='out')avatarFade={direction:'out',start:performance.now()/1000,video};
@@ -352,7 +355,7 @@
    autoClaimed=false;
    socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws?preview=${new URLSearchParams(location.search).get('preview')==='1'?'1':'0'}`);
    socket.onmessage=e=>{receive(JSON.parse(e.data)).catch(err=>fail(err.message));};
-   socket.onclose=()=>{owner=false;lastReady=null;heartbeatAt=0;cancel('failed',false);status('Error: TV connection lost');setTimeout(connect,1500);};
+   socket.onclose=()=>{owner=false;lastReady=null;pingsSincePong=0;cancel('failed',false);status('Error: TV connection lost');setTimeout(connect,1500);};
  }
  // 既存操作の前に音声を停止し、エディターの操作結果を尊重する。
  const cancelIds=new Set(['pause','reset','debugFlag','debugIdle','debugSpeech','debugBlink','loadBtn']);
@@ -376,7 +379,7 @@
  }
  $('mute').addEventListener('change',()=>{if(machine.id)for(const clip of videos)clip.muted=!(generated&&generatedStarted&&clip===speechVideo);});
  setInterval(tick,25);
- setInterval(()=>{if(socket?.readyState===1)send({type:'ping'});},500);
+ setInterval(()=>{if(socket?.readyState===1){pingsSincePong++;send({type:'ping'});}},500);
  if(location.protocol==='http:'||location.protocol==='https:'){
    audioContext().resume().catch(()=>{});connect();
  }

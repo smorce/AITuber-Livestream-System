@@ -39,7 +39,7 @@ for(const kind of ['preview','suspended','fixed']){
 test('tv-controller：tick の間隔（25ms）と ping の間隔（500ms）は変わらない',()=>{
  const src=b.read('web/tv-controller.js');
  assert.match(src,/setInterval\(tick,25\)/);
- assert.match(src,/send\(\{type:'ping'\}\);\},500\)/);
+ assert.match(src,/pingsSincePong\+\+;send\(\{type:'ping'\}\);\}\},500\)/);
 });
 
 for(const mode of ['video','still','avatar']){
@@ -164,7 +164,7 @@ test('スクリプトの ?v= は変更した js の分だけ上がっている',
  const tv=b.read(b.TV_HTML),index=b.read('web/index.html');
  assert.match(tv,/web\/avatar-core\.js\?v=49"/);
  assert.match(tv,/web\/avatar-player\.js\?v=38"/);
- assert.match(tv,/web\/tv-controller\.js\?v=21"/);
+ assert.match(tv,/web\/tv-controller\.js\?v=22"/);
  assert.match(tv,/web\/playback-core\.js\?v=2"/);
- assert.match(index,/\/web\/chat-bridge\.js\?v=5"/);
+ assert.match(index,/\/web\/chat-bridge\.js\?v=6"/);
 });

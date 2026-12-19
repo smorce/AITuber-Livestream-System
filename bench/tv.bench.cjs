@@ -94,7 +94,7 @@ function fakeClock(){
 const drain=()=>new Promise(resolve=>setImmediate(resolve));
 
 // ---- tv-controller.js を vm で動かす ----
-function tvHarness({source=read('web/tv-controller.js'),html=read(TV_HTML),search='',seed=7,probe=null}={}){
+function tvHarness({source=read('web/tv-controller.js'),html=read(TV_HTML),search='',seed=7,probe=null,pong=true}={}){
  const dom=domRecorder(),clock=fakeClock(),sends=[],random=rng(seed);
  const ids=new Map();
  const $=id=>{if(!ids.has(id))ids.set(id,dom.element(id,id==='loop'?{checked:true}:{}));return ids.get(id);};
@@ -126,7 +126,7 @@ function tvHarness({source=read('web/tv-controller.js'),html=read(TV_HTML),searc
    constructor(url){this.url=url;this.readyState=1;socket=this;}
    send(data){
      sends.push(JSON.parse(data));
-     if(JSON.parse(data).type==='ping')clock.setTimeout(()=>this.onmessage?.({data:JSON.stringify({type:'pong'})}),5);
+     if(pong&&JSON.parse(data).type==='ping')clock.setTimeout(()=>this.onmessage?.({data:JSON.stringify({type:'pong'})}),5);
    }
    close(){}
  }
