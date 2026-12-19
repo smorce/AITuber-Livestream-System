@@ -262,6 +262,81 @@ function frameState(item,position,now){
    ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;
    return canvas;
  }
+ // 96fps専用の試作。前の絵に戻せる範囲に表示時刻を制限し、長い停止は引きずらない。
+ function bodyPhase(prev,el,clip,i,t,rate){
+   const next={el,clip,i,t,target:i-.4,weight:0};
+   if(!prev||prev.el!==el||prev.clip!==clip)return next;
+   const step=i-prev.i,dt=t-prev.t;
+   if(step<1||step>2||!(dt>0&&dt<25))return next;
+   const target=prev.target+dt*.096*rate;
+   if(Math.abs(target-next.target)>1)return next;
+   next.target=target+.04*(next.target-target);
+   next.weight=Math.min(.5,Math.max(0,(i-next.target)/step));
+   return next;
+ }
+ function phaseRenderer(width,height){
+   const canvas=document.createElement('canvas');
+   canvas.width=width;canvas.height=height;
+   const gl=canvas.getContext('webgl',{alpha:false,antialias:false,depth:false});
+   if(!gl)return null;
+   const program=gl.createProgram();
+   function shader(type,source){
+     const s=gl.createShader(type);
+     gl.shaderSource(s,source);gl.compileShader(s);gl.attachShader(program,s);gl.deleteShader(s);
+   }
+   shader(gl.VERTEX_SHADER,'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}');
+   shader(gl.FRAGMENT_SHADER,`
+    precision highp float;
+    uniform sampler2D current,prior;
+    uniform vec2 size,mouth;
+    uniform float weight;
+    void main(){
+      vec2 pos=vec2(gl_FragCoord.x,size.y-gl_FragCoord.y);
+      vec2 uv=pos/size;
+      vec3 a=texture2D(current,uv).rgb;
+      vec3 b=texture2D(prior,uv).rgb;
+      vec3 d=abs(a-b);
+      // 位置の異なる輪郭や口周辺には過去の画素を持ち込まない。
+      float w=weight*(1.-smoothstep(.08,.26,max(max(d.r,d.g),d.b)));
+      w*=smoothstep(54.,78.,distance(pos,mouth));
+      gl_FragColor=vec4(mix(a,b,w),1.);
+    }`);
+   gl.linkProgram(program);
+   if(!gl.getProgramParameter(program,gl.LINK_STATUS))return null;
+   gl.useProgram(program);
+   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+   const loc=gl.getAttribLocation(program,'p');
+   gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+   const uniform=name=>gl.getUniformLocation(program,name);
+   gl.uniform2f(uniform('size'),width,height);
+   gl.uniform1i(uniform('current'),0);gl.uniform1i(uniform('prior'),1);
+   const weight=uniform('weight'),mouth=uniform('mouth');
+   const textures=[0,1].map(()=>{
+     const tex=gl.createTexture();
+     gl.bindTexture(gl.TEXTURE_2D,tex);
+     for(const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);
+     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+     return tex;
+   });
+   let prev;
+   return function filter(frame,el,clip,time,t,pose){
+     if(gl.isContextLost())throw new Error('Body filter context lost');
+     const p=bodyPhase(prev,el,clip,Math.round(time*96),t,el.playbackRate);
+     prev=el.paused?null:p;
+     filter.weight=prev?p.weight:0;
+     textures.reverse();
+     gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,textures[1]);
+     gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,textures[0]);
+     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,frame);
+     if(!prev||!p.weight)return frame;
+     gl.uniform1f(weight,p.weight);gl.uniform2f(mouth,pose.x,pose.y);
+     gl.drawArrays(gl.TRIANGLES,0,3);
+     return canvas;
+   };
+ }
  // 通知が同じでも動画は先へ進む。絵と座標は取得した1枚から決める。
  function drawBody(character,video,clip,element,frameNow){
    const {canvas}=character;
@@ -274,8 +349,16 @@ function frameState(item,position,now){
      const shown=exact?frame.timestamp/1e6:shownTime(video.frameWatch,element,frameNow);
      if(video.poseElement===element&&video.poseClip===clip&&video.poseTime===shown&&video.poseExact===exact)return;
      video.bodyFrame??=blank(character);
-     video.bodyFrame.getContext('2d').drawImage(exact?frame:element,0,0,canvas.width,canvas.height);
      video.framePose=mouthPoseAt(clip,shown);
+     let source=exact?frame:element;
+     if(probing('phase')&&exact&&frame.displayWidth===480&&frame.displayHeight===480&&clip.fps===96&&!video.phaseFailed){
+       try{
+         video.phase??=phaseRenderer(480,480);
+         if(!video.phase)video.phaseFailed=true;
+         else source=video.phase(frame,element,clip,shown,document.timeline.currentTime,video.framePose);
+       }catch{video.phaseFailed=true;}
+     }
+     video.bodyFrame.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
      video.frameMatrix=mouthMatrix(video.framePose,0,0);
      video.frameWeights=faceWeights(clip,shown);
      video.chinCenter=video.cheekCenter=null;
