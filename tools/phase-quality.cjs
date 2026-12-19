@@ -49,11 +49,12 @@ function detail(file,k,x,y,name){
  const clip=graph.clips.find(c=>c.file===file),frame=decode(path.join(stock,file),k-1,k+2);
  const b=frame(k+1),a=frame(k),v=frame(k-1);
  const images=[a,mix(a,b,.5),mix(a,b,.5,clip.frames[k+1]),mix(v,b,.4,clip.frames[k+1]),b];
- const crops=images.map(image=>{
+ function cropRegion(image){
   const crop=Buffer.alloc(108*108*3);
   for(let j=0;j<108;j++)image.copy(crop,j*324,((y+j)*480+x)*3,((y+j)*480+x)*3+324);
   return crop;
- });
+ }
+ const crops=images.map(cropRegion);
  function energy(c){
   let sum=0;
   for(let j=3;j<c.length;j+=3)if(j%324)sum+=(.299*(c[j]-c[j-3])+.587*(c[j+1]-c[j-2])+.114*(c[j+2]-c[j-1]))**2;
@@ -69,6 +70,8 @@ function detail(file,k,x,y,name){
   return before?after/before:null;
  };
  console.log(name,'edge relative to current',crops.map(c=>energy(c)/energy(crops[4])),'trace',trace(crops[1]),trace(crops[2]));
+ const original=decode(path.join(process.argv[2],file),k+1,k+2)(k+1);
+ console.log(name,'original edge relative to current',energy(cropRegion(original))/energy(crops[4]));
  execFileSync('ffmpeg',['-loglevel','error','-n','-f','rawvideo','-pix_fmt','rgb24','-s','108x108','-i','-','-vf','tile=5x1,scale=iw*2:ih*2:flags=neighbor','-frames:v','1',path.join(process.argv[3],name+'.png')],{input:Buffer.concat(crops)});
 }
 const file='待機→待機_話す1.mp4',clip=graph.clips.find(c=>c.file===file);
