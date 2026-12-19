@@ -234,7 +234,8 @@
        const prev=Math.floor(from*SHAPE_RATE)-1;
        if(prev>=0)track.openings[prev]*=.78;
      }
-     const begin=lip?from-(fast ? .013 : .042):from;
+     // 60fpsで少なくとも1コマは閉じるように、速い拍でも96Hzの2枠を使う。
+     const begin=lip?from-(fast ? 2/GATE_RATE : .042):from;
      const end=lip?from:Math.min(to,from+.065);
      quiet.fill(1,Math.max(0,Math.round(begin*GATE_RATE)),Math.round(end*GATE_RATE));
    }

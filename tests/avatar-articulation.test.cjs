@@ -48,5 +48,7 @@ test('低確信の区間だけ音声方式を使い、強い母音の直後は�
  assert.equal(result.shapes[3],'a');
  assert.equal(result.shapes[10],'i');
  assert.equal(result.shapes[20],base.shapes[20]);
- assert.equal(result.quiet[27],0);
+ // 60fpsのコマ間に閉鎖が落ちないよう、96Hzの2枠を確保する。
+ assert.equal(result.quiet[26],0);
+ assert.deepEqual([...result.quiet.slice(27,29)],[1,1]);
 });
