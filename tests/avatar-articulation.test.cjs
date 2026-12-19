@@ -52,3 +52,29 @@ test('低確信の区間だけ音声方式を使い、強い母音の直後は�
  assert.equal(result.quiet[26],0);
  assert.deepEqual([...result.quiet.slice(27,29)],[1,1]);
 });
+
+test('EとFは24Hz枠の途中の短い無音で次の母音を大きく先出ししない',()=>{
+ const x=new Float32Array(24000).fill(.25);
+ x.fill(0,10500,12000);
+ for(const marks of [null,[['ka',0,.22,1],['ta',.25,.5,1]]]){
+   const s={...core.videoMouthTrack([x],48000,marks),duration:.5};
+   const at=t=>core.mouthState(s,t);
+   assert.notEqual(at(.24).mouth,'closed');
+   assert.ok(at(.24).opening<at(.27).opening*.55);
+ }
+});
+
+test('破裂前に弱い有声音と無音を挟む場合、唇を二度開かない',()=>{
+ const x=new Float32Array(24000);
+ x.fill(.025,4800,7680);
+ x.fill(.2,11520,16800);
+ const s={...core.videoMouthTrack([x],48000,[['ba',.1,.35,1]]),duration:.5};
+ assert.equal(core.mouthState(s,.13).mouth,'closed');
+ assert.equal(core.mouthState(s,.29).mouth,'a');
+});
+
+test('谷で既に小さな口に縮小を重ねない',()=>{
+ const s={duration:.25,shapes:Array(6).fill('i'),openings:Array(6).fill(.32),
+   contour:new Float32Array(24).fill(.42)};
+ assert.equal(core.mouthState(s,.1).opening,.32);
+});

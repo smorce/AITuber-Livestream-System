@@ -134,7 +134,7 @@
    const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i));
    const tags=character.video?character.video.tags:character.tags;
    const cues=gestures.filter(g=>Number.isFinite(g.anchor)&&tags[g.gesture]);
-   const levels=mouthLevels(channels,buffer.sampleRate),{shapes,openings,widths,quiet}=character.video?videoMouthTrack(channels,buffer.sampleRate,moras):mouthTrack(channels,buffer.sampleRate),duration=buffer.duration;
+   const levels=mouthLevels(channels,buffer.sampleRate),{shapes,openings,widths,quiet,contour}=character.video?videoMouthTrack(channels,buffer.sampleRate,moras):mouthTrack(channels,buffer.sampleRate),duration=buffer.duration;
    // キーフレーム動画：タグの言葉の時刻にそのキーフレームへ着くよう動画をつなぐ。身ぶりは遅れて出るので先行はしない。
    // 最初の身ぶりが間に合わなければ、話し始めを lead 秒遅らせる。予定の時刻は動き出し（音声の lead 秒前）が 0。
    // 話し終わりに待機へ戻りきっていなければ、end まで動画を流してから待機動画に戻す。
@@ -146,7 +146,7 @@
      character.video.loadTo=VIDEO_LOAD_AHEAD;
      const end=Math.max(duration,plan[plan.length-1].end-lead);
      // 動画は音声と同時に口を動かす。身ぶりの準備時間だけを確保する。
-     return {character,gestures:cues,levels,shapes,openings,widths,quiet,jaw:jawTrack(shapes,openings),duration,end,plan,lead,mouthLead:0,audioStart:null};
+     return {character,gestures:cues,levels,shapes,openings,widths,quiet,contour,jaw:jawTrack(shapes,openings),duration,end,plan,lead,mouthLead:0,audioStart:null};
    }
    const seed=Math.round(duration*997);
    const timeline=poseTimeline(levels,duration,{poses:character.poses,tags:character.tags,calm:character.calm,cues,seed});

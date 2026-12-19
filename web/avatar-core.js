@@ -210,28 +210,43 @@
  function videoEnvelope(channels,sampleRate){
    const step=sampleRate/GATE_RATE,length=channels[0]?.length||0;
    const quiet=new Uint8Array(Math.ceil(length/step));
-   const strong=new Uint8Array(quiet.length);
+   const strong=new Uint8Array(quiet.length),power=new Float32Array(quiet.length);
    let start=0;
    for(let i=0;i<quiet.length;i++){
      const lo=Math.round(i*step),hi=Math.min(length,Math.round((i+1)*step));
      let energy=0;
      for(const channel of channels)for(let j=lo;j<hi;j++)energy+=channel[j]*channel[j];
+     power[i]=energy/Math.max(1,(hi-lo)*channels.length);
      strong[i]=energy>(hi-lo)*channels.length*.00316;
      if(energy>=(hi-lo)*channels.length*10**(-46/10))start=i+1;
      else if(i-start===5)quiet.fill(1,start,i+1);
      else if(i-start>5)quiet[i]=1;
    }
-   return {quiet,strong};
+   // 24Hzの開き幅は次の母音を補間する。短い谷では96Hzの包絡線で開きを抑える。
+   const contour=new Float32Array(power.length).fill(Infinity);
+   for(let i=0;i<power.length;i++){
+     if(power[i]>=.0001)continue;
+     if(power[i-1]<.0001||power[i+1]<.0001)contour[i]=.44;
+   }
+   return {quiet,strong,power,contour};
  }
  function videoMouthTrack(channels,sampleRate,moras){
    const track=mouthTrack(channels,sampleRate,-40,true,moras);
-   const {quiet,strong}=videoEnvelope(channels,sampleRate);
+   const {quiet,strong,power,contour}=videoEnvelope(channels,sampleRate);
    // 直前が強い拍なら開きを浅くしてから接触時間だけ閉じる。促音で強い母音を切らない。
    for(const [phone,from,to,confidence=1] of moras||[]){
      if(confidence<.4)continue;
      const lip=/^[mpb]/.test(phone);
      if(!lip&&phone!=='cl')continue;
      const tick=Math.round(from*GATE_RATE);
+     // 有声破裂音の先行振動と母音の間に閉鎖があれば、強い破裂まで唇を保つ。
+     if(phone.startsWith('b')){
+       const stop=Math.min(power.length,Math.round(to*GATE_RATE));
+       let gap=tick;
+       while(gap<stop&&!quiet[gap])gap++;
+       if(gap>tick&&gap<stop&&maxOf(power,tick,gap)<.00316&&
+          maxOf(power,gap,stop)>4*maxOf(power,tick,gap))quiet.fill(1,tick,gap);
+     }
      const fast=moras[0].length>3&&(to-from<.12||strong[tick-3]);
      if(!lip&&(strong[tick]||strong[tick+1]||to-from<.05))continue;
      if(fast&&lip){
@@ -243,7 +258,7 @@
      const end=lip?from:Math.min(to,from+.065);
      quiet.fill(1,Math.max(0,Math.round(begin*GATE_RATE)),Math.round(end*GATE_RATE));
    }
-   return {...track,quiet};
+   return {...track,quiet,contour};
  }
  function mouthTrack(channels,sampleRate,threshold=THRESHOLDS.half,video=false,moras=null){
    const channel=channels[0],length=channel?.length||0,db=[];
@@ -366,7 +381,9 @@
    if(speech?.quiet?.[Math.floor(at*GATE_RATE)])return {opening:1,mouth:'closed',previousMouth:'closed',mouthMix:1,jaw:0};
    const blip=on?blipAt(speech.shapes,speech.openings,at):null;
    const mouth=blip??(on?mouthMixAt(speech.shapes,at,speech.widths?VIDEO_FADE:MOUTH_FADE):{mouth:'closed',previous:'closed',mix:1});
-   const opening=blip?blip.opening:on?openingAt(speech.openings,at):1;
+   // 小さい口をさらに縮めると閉じたように見えるため、上限だけを設ける。
+   const limit=speech?.contour?.[Math.floor(at*GATE_RATE)]??Infinity;
+   const opening=Math.min(limit,blip?blip.opening:on?openingAt(speech.openings,at):1);
    return {opening,mouth:mouth.mouth,previousMouth:mouth.previous,mouthMix:mouth.mix,jaw:on&&speech.jaw?jawAt(speech.jaw,at):0};
  }
  // 音声を予約するまでの遅らせ（描画の準備は別）。口を先に進める分も待ち、語頭の口を欠かさない。
