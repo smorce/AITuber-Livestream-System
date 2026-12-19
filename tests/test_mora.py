@@ -65,3 +65,13 @@ def test_failed_chunk_keeps_neighbor_timing():
     assert [m[0] for m in marks] == ['ma', 'half', 'me']
     assert marks[1][1:] == pytest.approx([.2, .4, 0])
     assert marks[2][1] == pytest.approx(.4)
+
+
+def test_final_cl_uses_silence_without_shortening_vowel():
+    out = io.BytesIO()
+    with wave.open(out, 'wb') as w:
+        w.setparams((1, 2, 16000, 0, 'NONE', ''))
+        w.writeframes(np.repeat([5000, 0], [3200, 1600]).astype('<i2').tobytes())
+    marks = align('ねっ！', out.getvalue())
+    assert marks[0] == align('ね', out.getvalue())[0]
+    assert marks[1][:3] == ['cl', .2, .3]

@@ -73,11 +73,21 @@ def align(text, wav):
     active = np.flatnonzero(db > -40)
     phones = read_moras(text)
     units = [p for p in phones if p != '|']
+    # 語末の促音は有音を消費せず、最後の母音の後の無音を閉鎖に使う。
+    final_cl = bool(units and units[-1] == 'cl')
+    if final_cl:
+        units.pop()
     n, count = len(units), len(active)
     if not n or n > 180 or not 4*n <= count <= 40*n:
         return []
 
-    return viterbi(text, units, pauses_at(phones), blocks, active, db, dt)
+    marks = viterbi(text, units, pauses_at(phones), blocks, active, db, dt)
+    if marks and final_cl:
+        start = marks[-1][2]
+        end = round(len(blocks)*dt, 4)
+        if end > start:
+            marks.append(['cl', start, end, 1.0])
+    return marks
 
 
 # 第3段階で手選択した母音核40点。30ms窓で333Hzごとに帯域パワーを求め、平均を引いたdB。
