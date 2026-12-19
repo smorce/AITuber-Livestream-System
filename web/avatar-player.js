@@ -366,20 +366,23 @@ function frameState(item,position,now){
    return canvas;
  }
  function paintVideoLips(ctx,video,mouthPose,state){
+   paintMouthLayers(ctx,video,video.frameMatrix,mouthPose,state);
+ }
+ function paintMouthLayers(ctx,video,matrix,mouthPose,state){
    const mix=state.mouthMix??1,opening=state.opening??1;
    const previous=mouthImage(video,state.previousMouth),current=mouthImage(video,state.mouth);
    const fade=mix<1&&previous!==current;
    // 閉じ口の線と幅の異なる母音を重ねると、線の両端が孤立する。
    if(fade&&(state.mouth==='closed'||state.previousMouth==='closed')){
      const shape=mix<.5?state.previousMouth:state.mouth;
-     drawVideoMouth(ctx,video,mouthPose,mouthImage(video,shape),shape,1,opening,state.lipWidth);
+     drawVideoMouth(ctx,video,matrix,mouthPose,mouthImage(video,shape),shape,1,opening,state.lipWidth);
      return;
    }
-   if(fade)drawVideoMouth(ctx,video,mouthPose,previous,state.previousMouth,1,opening,state.lipWidth);
-   drawVideoMouth(ctx,video,mouthPose,current,state.mouth,fade?mix:1,opening,state.lipWidth);
+   if(fade)drawVideoMouth(ctx,video,matrix,mouthPose,previous,state.previousMouth,1,opening,state.lipWidth);
+   drawVideoMouth(ctx,video,matrix,mouthPose,current,state.mouth,fade?mix:1,opening,state.lipWidth);
  }
- function drawVideoMouth(ctx,video,pose,image,shape,alpha,opening,width=1){
-   const {width:w,height:h}=image,matrix=video.frameMatrix,c=matrix[0],s=matrix[1];
+ function drawVideoMouth(ctx,video,matrix,pose,image,shape,alpha,opening,width=1){
+   const {width:w,height:h}=image,c=matrix[0],s=matrix[1];
    ctx.globalAlpha=alpha;
    // 回転と拡大は表示中のコマで共有し、画像サイズとあごの移動をここで反映する。
    ctx.setTransform(c,s,matrix[2],c,pose.x+.5-c*w/2+s*h/2,pose.y+.5-s*w/2-c*h/2);
