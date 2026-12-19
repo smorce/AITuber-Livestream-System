@@ -326,7 +326,7 @@ function frameState(item,position,now){
        video.framePose=mouthPoseAt(clip,shown);
        video.frameMatrix=mouthMatrix(video.framePose,0,0);
        video.frameWeights=faceWeights(clip,shown);
-       video.chinCenter=video.cheekCenter=null;
+       video.cheekCenter=null;
        video.poseElement=element;video.poseTime=shown;video.poseClip=clip;
      }
    }
@@ -385,11 +385,11 @@ function frameState(item,position,now){
      ctx.drawImage(image,w*(1-width)/2,h*pivot*(1-opening),w*width,h*opening);
    }else drawMouth(ctx,image,video.mouths.closed,shape,0,0,w,h,opening);
  }
- // 動画の上で、あご・右の頬の下（画面の右。左の頬は手が触れる身ぶりがあるので動かさない）と、胸（服の中のボタンのまわり）を少しずらす。
+ // 動画の上で、右の頬の下（画面の右。左の頬は手が触れる身ぶりがあるので動かさない）と、胸（服の中のボタンのまわり）を少しずらす。
  // 位置は口の枠の中心から、基準の絵の画素で（口の大きさ・傾きに合わせる）。手で隠れているコマ（faceWeights）は動かさない。
- // 顎は JAW_PX、頬は CHEEK_PX 画素までずらし、口の絵は顎の半分だけ一緒に下げて、浮いて見えないようにする。
- const FACE_CHIN={x:0,y:20,rx:20,ry:12},FACE_CHEEK={x:26,y:-1,rx:8,ry:7},FACE_CHEST={x:0,y:135,rx:40,ry:50};
- const JAW_PX=1.8,CHEEK_PX=.8;
+ // 顎先は輪郭と首の影が一体なので変形せず、口と頬だけを発声に合わせて下げる。
+ const FACE_CHEEK={x:26,y:-1,rx:8,ry:7},FACE_CHEST={x:0,y:135,rx:40,ry:50};
+ const MOUTH_DOWN_PX=.9,CHEEK_PX=.8;
  function moveFace(character,ctx,state){
    const video=character.video,pose=video.framePose;
    const weights=video.frameWeights;
@@ -399,14 +399,12 @@ function frameState(item,position,now){
    if(chest>.01)shiftPatch(character,ctx,pose.x+FACE_CHEST.x*pose.scale,pose.y+FACE_CHEST.y*pose.scale,FACE_CHEST.rx*pose.scale,FACE_CHEST.ry*pose.scale,0,0,-chest*pose.scale);
    if(!(jaw>.005))return pose;
    const angle=pose.angle*Math.PI/180,c=video.frameMatrix[0],s=video.frameMatrix[1];
-   const chin=video.chinCenter??=faceSpot(pose,FACE_CHIN.x,FACE_CHIN.y);
    const cheek=video.cheekCenter??=faceSpot(pose,FACE_CHEEK.x,FACE_CHEEK.y);
    // faceSpot の座標から元の中心を引く順序を保ち、端数処理を揃える。
-   const x=pose.x+c*0,y=pose.y+s*0,chinDown=JAW_PX*jaw,cheekDown=CHEEK_PX*jaw;
-   shiftPatch(character,ctx,chin.x,chin.y,FACE_CHIN.rx*pose.scale,FACE_CHIN.ry*pose.scale,angle,(x-s*chinDown)-pose.x,(y+c*chinDown)-pose.y);
+   const x=pose.x+c*0,y=pose.y+s*0,mouthDown=MOUTH_DOWN_PX*jaw,cheekDown=CHEEK_PX*jaw;
    shiftPatch(character,ctx,cheek.x,cheek.y,FACE_CHEEK.rx*pose.scale,FACE_CHEEK.ry*pose.scale,angle,(x-s*cheekDown)-pose.x,(y+c*cheekDown)-pose.y);
    const mouth=video.shiftedMouth??={};
-   mouth.x=pose.x+((x-s*(chinDown/2))-pose.x);mouth.y=pose.y+((y+c*(chinDown/2))-pose.y);
+   mouth.x=pose.x+((x-s*mouthDown)-pose.x);mouth.y=pose.y+((y+c*mouthDown)-pose.y);
    return mouth;
  }
  // 楕円（中心 center・半径 rx/ry・傾き angle）の中の素の映像を (dx, dy) ずらして重ねる。縁はぼかした楕円（FACE_MASK）で消えていくので、

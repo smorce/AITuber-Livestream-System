@@ -293,3 +293,48 @@ test('動画口の実素材6種とその中間で唇の線が上下に分離し�
    assert.equal(failures.length,0,JSON.stringify(failures.slice(0,3)));
  }finally{await browser.close();}
 });
+
+test('大きく口を開けても元動画のあごの輪郭を保つ',async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{
+   const page=await browser.newPage(),read=await loadLipRenderer(page);
+   const clip=require('../avatar/rose/videos/videos.json').clips.find(c=>c.file==='腕組み→待機.mp4');
+   const frame=require('node:child_process').execFileSync('ffmpeg',[
+     '-v','error','-i',require('node:path').join(__dirname,'../avatar/rose/videos',clip.file),
+     '-frames:v','1','-f','image2pipe','-vcodec','png','-'
+   ]);
+   const result=await page.evaluate(async({clip,images})=>{
+     const core=AITuberAvatarCore,pose=core.mouthPoseAt(clip,0);
+     const mouths={};
+     for(const [key,data] of Object.entries(images)){
+       const img=mouths[key]=new Image();
+       img.src='data:image/png;base64,'+data;
+       await img.decode();
+     }
+     const bodyFrame=mouths.frame,canvas=document.createElement('canvas');
+     canvas.width=bodyFrame.width;canvas.height=bodyFrame.height;
+     const ctx=canvas.getContext('2d',{willReadFrequently:true});
+     const video={mouths,bodyFrame,framePose:pose,frameMatrix:core.mouthMatrix(pose,0,0),frameWeights:core.faceWeights(clip,0)};
+     const x=Math.round(pose.x),y=Math.round(pose.y);
+     // 顎先とその左右で、肌から輪郭線に変わる最初の行を比較する。
+     function profile(){
+       const pixels=ctx.getImageData(x-14,y+12,29,20).data;
+       return Array.from({length:29},(_,i)=>{
+         for(let j=0;j<20;j++)if(pixels[4*(29*j+i)+1]<170)return j+12;
+         return -1;
+       });
+     }
+     ctx.drawImage(bodyFrame,0,0);
+     const source=profile(),profiles=[];
+     for(const jaw of [0,.5,1]){
+       ctx.resetTransform();ctx.drawImage(bodyFrame,0,0);
+       const center=window.moveFace({video},ctx,{jaw});
+       window.paint(ctx,video,center,{mouth:'a',opening:1,lipWidth:1});
+       profiles.push(profile());
+     }
+     return {source,profiles};
+   },{clip,images:{frame:frame.toString('base64'),a:read('avatar/rose/videos/口/a.png').toString('base64')}});
+   assert.ok(result.source.every(y=>y>=12)&&result.source[14]>result.source[0]);
+   for(const profile of result.profiles)assert.deepEqual(profile,result.source);
+ }finally{await browser.close();}
+});

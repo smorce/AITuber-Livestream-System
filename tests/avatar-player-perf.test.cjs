@@ -9,7 +9,7 @@ function traceHash(calls){
  return createHash('sha256').update(JSON.stringify(calls,(_,value)=>Object.is(value,-0)?'-0':value)).digest('hex');
 }
 
-test('動画の体・胸・あご・口は、補間・同じ口画像・シーク中も従来と同じ描画順と引数になる',async()=>{
+test('動画の体・胸・頬・口は、補間・同じ口画像・シーク中も従来と同じ描画順と引数になる',async()=>{
  const clip={...longest,face:{chin:'99999',chest:'99999'}};
  const h=harness({record:true,clips:{...graph,clips:[clip]}});
  const c=await h.player.load(manifestUrl);
@@ -30,8 +30,8 @@ test('動画の体・胸・あご・口は、補間・同じ口画像・シー�
  }
  assert.equal(c.canvas.frameVersion,6);
  assert.equal(h.pendingWatches,0);
- // 改修前のスタブで採取した Canvas 操作列（描画元・全引数・合成方法・不透明度）。
- assert.equal(traceHash(h.calls),'753fad5fb51dbb8487ba6ce1a14f03fa0b4d0f743d0462b0ad61d34187b7fe99');
+ // 顎先の変形だけを除いた Canvas 操作列（描画元・全引数・合成方法・不透明度）。
+ assert.equal(traceHash(h.calls),'4a20697601f0856c69abac8e98e00e7aad83c821f1e45b72bf0220ba460d8d5d');
 });
 
 test('静止画の口・姿勢の合成と同一コマの省略、動画未準備時の姿勢代替は従来どおり',async()=>{
