@@ -254,13 +254,17 @@ async function loadLipRenderer(page){
  return read;
 }
 
+function lipSources(read){
+ return Object.fromEntries(['closed','a','i','u','e','o'].map(shape=>
+   [shape,read('avatar/rose/videos/口/'+shape+'.png').toString('base64')]));
+}
+
 test('動画口の実素材6種とその中間で唇の線が上下に分離しない',async()=>{
  const browser=await chromium.launch({channel:'chrome',headless:true});
  try{
    const page=await browser.newPage();
    const read=await loadLipRenderer(page);
-   const sources=Object.fromEntries(['closed','a','i','u','e','o'].map(shape=>
-     [shape,read('avatar/rose/videos/口/'+shape+'.png').toString('base64')]));
+   const sources=lipSources(read);
    const failures=await page.evaluate(async sources=>{
      const canvas=document.createElement('canvas');
      canvas.width=75;canvas.height=32;
