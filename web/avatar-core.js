@@ -207,8 +207,7 @@
  }
  // 休止の両端だけは約10ms刻みで切る。短い谷は従来の浅い閉じに任せる。
  const GATE_RATE=96,VIDEO_FADE=.028;
- function videoMouthTrack(channels,sampleRate,moras){
-   const track=mouthTrack(channels,sampleRate,-40,true,moras);
+ function videoEnvelope(channels,sampleRate){
    const step=sampleRate/GATE_RATE,length=channels[0]?.length||0;
    const quiet=new Uint8Array(Math.ceil(length/step));
    const strong=new Uint8Array(quiet.length);
@@ -222,6 +221,11 @@
      else if(i-start===5)quiet.fill(1,start,i+1);
      else if(i-start>5)quiet[i]=1;
    }
+   return {quiet,strong};
+ }
+ function videoMouthTrack(channels,sampleRate,moras){
+   const track=mouthTrack(channels,sampleRate,-40,true,moras);
+   const {quiet,strong}=videoEnvelope(channels,sampleRate);
    // 直前が強い拍なら開きを浅くしてから接触時間だけ閉じる。促音で強い母音を切らない。
    for(const [phone,from,to,confidence=1] of moras||[]){
      if(confidence<.4)continue;
