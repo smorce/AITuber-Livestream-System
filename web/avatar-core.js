@@ -211,20 +211,30 @@
    const track=mouthTrack(channels,sampleRate,-40,true,moras);
    const step=sampleRate/GATE_RATE,length=channels[0]?.length||0;
    const quiet=new Uint8Array(Math.ceil(length/step));
+   const strong=new Uint8Array(quiet.length);
    let start=0;
    for(let i=0;i<quiet.length;i++){
      const lo=Math.round(i*step),hi=Math.min(length,Math.round((i+1)*step));
      let energy=0;
      for(const channel of channels)for(let j=lo;j<hi;j++)energy+=channel[j]*channel[j];
+     strong[i]=energy>(hi-lo)*channels.length*.00316;
      if(energy>=(hi-lo)*channels.length*10**(-46/10))start=i+1;
      else if(i-start===5)quiet.fill(1,start,i+1);
      else if(i-start>5)quiet[i]=1;
    }
-   // 唇を閉じる子音は母音の直前だけ。速い並びで短い母音を潰さない。
-   for(const [phone,from,to] of moras||[]){
+   // 直前が強い拍なら開きを浅くしてから接触時間だけ閉じる。促音で強い母音を切らない。
+   for(const [phone,from,to,confidence=1] of moras||[]){
+     if(confidence<.4)continue;
      const lip=/^[mpb]/.test(phone);
      if(!lip&&phone!=='cl')continue;
-     const begin=lip?from-Math.min(.042,(to-from)*.4):from;
+     const tick=Math.round(from*GATE_RATE);
+     const fast=moras[0].length>3&&(to-from<.12||strong[tick-3]);
+     if(!lip&&(strong[tick]||strong[tick+1]||to-from<.05))continue;
+     if(fast&&lip){
+       const prev=Math.floor(from*SHAPE_RATE)-1;
+       if(prev>=0)track.openings[prev]*=.78;
+     }
+     const begin=lip?from-(fast ? .013 : .042):from;
      const end=lip?from:Math.min(to,from+.065);
      quiet.fill(1,Math.max(0,Math.round(begin*GATE_RATE)),Math.round(end*GATE_RATE));
    }
@@ -254,11 +264,13 @@
    const states=video?db.map(d=>d<threshold?'closed':'open'):mouthOpenings(db,threshold);
    if(moras?.length){
      // モーラ境界を越えたら次の母音へ。休止と撥音・促音は小さくし、完全な休止は上の判定で閉じる。
+     const backup=moras.some(m=>m[3]<.4)?mouthTrack(channels,sampleRate,threshold,true):null;
      let index=0;
      const targets=states.map((state,i)=>{
        const t=(i+.5)/SHAPE_RATE;
        while(index+1<moras.length&&t>=moras[index][2])index++;
-       const [phone,from,to]=moras[index];
+       const [phone,from,to,confidence=1]=moras[index];
+       if(confidence<.4)return backup.shapes[i];
        if(state==='closed')return state;
        if(t<from-.025||t>to+.025||phone==='N'||phone==='cl')return 'half';
        return phone.slice(-1);

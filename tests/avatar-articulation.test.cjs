@@ -40,3 +40,13 @@ test('24Hzのコマ内でも休止に入った後の口を残さない',()=>{
  assert.notEqual(core.mouthState(s,.128).mouth,'closed');
  assert.equal(core.mouthState(s,.155).mouth,'closed');
 });
+
+test('低確信の区間だけ音声方式を使い、強い母音の直後は閉鎖を浅くする',()=>{
+ const x=Float32Array.from({length:48000},(_,i)=>.2*Math.sin(i*.03));
+ const base=core.videoMouthTrack([x],48000);
+ const result=core.videoMouthTrack([x],48000,[['na',0,.3,1],['mi',.3,.6,1],['a',.6,1,0]]);
+ assert.equal(result.shapes[3],'a');
+ assert.equal(result.shapes[10],'i');
+ assert.equal(result.shapes[20],base.shapes[20]);
+ assert.equal(result.quiet[27],0);
+});
