@@ -377,10 +377,12 @@ function frameState(item,position,now){
    ctx.globalAlpha=alpha;
    // 回転と拡大は表示中のコマで共有し、画像サイズとあごの移動をここで反映する。
    ctx.setTransform(c,s,matrix[2],c,pose.x+.5-c*w/2+s*h/2,pose.y+.5-s*w/2-c*h/2);
-   // 顔を覆う閉じ口は原寸のまま、開いた絵だけ中心を保って伸縮する。
-   if(shape!=='closed'&&width!==1){
+   // 閉じ口の線は素材の中央より上（32行中11〜12行目）。縮小時もそこを覆う。
+   if(shape!=='closed'&&(width!==1||opening<.75||opening>1.15)){
+     opening=Math.max(.34,opening);
+     const pivot=.5-.125*Math.min(1,Math.max(0,(.75-opening)/.25,(opening-1.15)/.4));
      if(width<1||opening<1)ctx.drawImage(video.mouths.closed,0,0,w,h);
-     ctx.drawImage(image,w*(1-width)/2,h*(1-opening)/2,w*width,h*opening);
+     ctx.drawImage(image,w*(1-width)/2,h*pivot*(1-opening),w*width,h*opening);
    }else drawMouth(ctx,image,video.mouths.closed,shape,0,0,w,h,opening);
  }
  // 動画の上で、あご・右の頬の下（画面の右。左の頬は手が触れる身ぶりがあるので動かさない）と、胸（服の中のボタンのまわり）を少しずらす。

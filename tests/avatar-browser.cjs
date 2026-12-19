@@ -243,3 +243,48 @@ test('基準音声の強弱が同じ口の絵にも反映され、動画のシ�
    assert.ok(result.restored,'Mouth overlays accumulated during seek');
  }finally{await browser.close();}
 });
+
+test('動画口の実素材6種とその中間で唇の線が上下に分離しない',async()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{
+   const page=await browser.newPage();
+   const read=name=>fs.readFileSync(path.join(__dirname,'..',name));
+   await page.addScriptTag({content:read('web/avatar-core.js').toString()});
+   // 本番の公開APIを変えずに、口の描画部分だけを検査する。
+   await page.addScriptTag({content:read('web/avatar-player.js').toString()
+     .replace('window.AITuberAvatarPlayer=', 'window.paint=paintVideoLips;window.AITuberAvatarPlayer=')});
+   const sources=Object.fromEntries(['closed','a','i','u','e','o'].map(shape=>
+     [shape,read('avatar/rose/videos/口/'+shape+'.png').toString('base64')]));
+   const failures=await page.evaluate(async sources=>{
+     const canvas=document.createElement('canvas');
+     canvas.width=75;canvas.height=32;
+     const ctx=canvas.getContext('2d',{willReadFrequently:true}),mouths={},bad=[];
+     for(const [shape,data] of Object.entries(sources)){
+       const img=mouths[shape]=new Image();
+       img.src='data:image/png;base64,'+data;
+       await img.decode();
+     }
+     const video={mouths,frameMatrix:[1,0,0,1]};
+     for(const mouth in mouths)for(const previousMouth in mouths)
+     for(const opening of [.14,.25,.32,.44,.55,.62,.68,.72,.75,.85,1,1.15,1.25,1.37,1.42])
+     for(const lipWidth of [.76,1,1.14])for(const mouthMix of [.25,.5,.75,1]){
+       ctx.resetTransform();ctx.globalAlpha=1;
+       ctx.fillStyle='#fff7ee';ctx.fillRect(0,0,75,32);
+       ctx.drawImage(mouths.closed,0,0);
+       window.paint(ctx,video,{x:37,y:15.5},{mouth,previousMouth,opening,lipWidth,mouthMix});
+       const pixels=ctx.getImageData(23,0,29,32).data;
+       let bands=0,last=false;
+       for(let y=0;y<32;y++){
+         let ink=false;
+         for(let x=0;x<29;x++)if(pixels[(y*29+x)*4+1]<204)ink=true;
+         if(ink&&!last)bands++;
+         last=ink;
+       }
+       if(bands!==1)bad.push({mouth,previousMouth,opening,lipWidth,mouthMix,bands});
+     }
+     return bad;
+   },sources);
+   assert.equal(failures.length,0,JSON.stringify(failures.slice(0,3)));
+ }finally{await browser.close();}
+});
