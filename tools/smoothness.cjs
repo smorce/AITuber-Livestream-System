@@ -78,6 +78,18 @@ function serve(req,res){
 function install(){
  window.rows=[];window.seeks=0;
  const meta=new WeakMap();
+ const thumbnail=document.createElement('canvas');
+ thumbnail.width=thumbnail.height=120;
+ const ctx=thumbnail.getContext('2d',{willReadFrequently:true});
+ function measure(source){
+  if(!location.search.includes('pixels')&&!window.measureBody)return;
+  ctx.drawImage(source,0,0,120,120);
+  const rgba=ctx.getImageData(0,0,120,120).data;
+  let sum=0;
+  for(let j=0;j<rgba.length;j+=4)sum+=Math.abs(.299*(rgba[j]-(measure.last?.[j]??0))+.587*(rgba[j+1]-(measure.last?.[j+1]??0))+.114*(rgba[j+2]-(measure.last?.[j+2]??0)));
+  measure.last=rgba;
+  rows.at(-1).mad=sum/14400;
+ }
  let passive=false,loadOnly=false,cost=0;
  function watch(v){
   if(passive)return;
@@ -97,7 +109,7 @@ function install(){
  }
  window.plain=v=>{
   function tick(){
-   if(v.readyState>=2&&!v.paused)rows.push({t:document.timeline.currentTime,wall:performance.now(),...frame(v)});
+   if(v.readyState>=2&&!v.paused){rows.push({t:document.timeline.currentTime,wall:performance.now(),...frame(v)});measure(v);}
    if(!v.ended)requestAnimationFrame(tick);
   }
   tick();
@@ -113,6 +125,7 @@ function install(){
   return draw.call(this,v,...args);
  };
  window.track=mode=>{
+  window.measureBody=mode.endsWith('Pixels');
   loadOnly=mode.includes("Load");
   passive=mode==="tvPassive";
   const p=AITuberAvatarPlayer,render=p.render;
@@ -132,11 +145,17 @@ function install(){
    if(b&&pos>=0&&pos<80&&Number.isFinite(pos)){
     rows.push({t:document.timeline.currentTime,wall:performance.now(),...b,ms,live:(passive||mode==="tvPair")&&v.active.readyState>=2?frame(v.active).i:undefined,seeks,pos,hold:!!s.hold,plan:s.rate,shown:v.poseTime,seek:!!v.poseElement?.seeking});
    }
+   if(b&&rows.length&&pos>=0&&pos<80){
+    const row=rows.at(-1);
+    row.weight=v.phase?.weight;
+    row.offset=Math.abs(v.framePose.x-AITuberAvatarCore.mouthPoseAt(v.poseClip,v.poseTime).x);
+    measure(v.bodyFrame);
+   }
    return out;
   };
  };
 }
-async function run(browser,mode){
+async function run(browser,mode,monitor){
  const page=await browser.newPage({viewport:{width:1280,height:720}});
  page.on('pageerror',e=>console.error(e.message));
  page.on('response',r=>{if(r.status()>=400)console.error(r.url())});
@@ -146,7 +165,7 @@ async function run(browser,mode){
   await page.addInitScript({content:'window.blendPair='+pair.toString()});
   const body=fs.readFileSync('web/avatar-player.js','utf8')
    .replace('const shown=exact?', 'const mix=exact&&window.mixBody?.(element,frame.timestamp/1e6);const shown=mix?mix.time:exact?')
-   .replace('drawImage(exact?frame:element','drawImage(mix?mix.image:exact?frame:element');
+   .replace('let source=exact?frame:element','let source=mix?mix.image:exact?frame:element');
   if(!body.includes('mix.image'))throw new Error('Blend hook missing');
   await page.route('**/web/avatar-player.js*',r=>r.fulfill({contentType:'text/javascript',body}));
  }
@@ -163,18 +182,37 @@ async function run(browser,mode){
   const duration=mode.includes('Load')?74:mode.endsWith('G')?8:5.135;
   const wav=require('node:child_process').execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','sine=frequency=220:duration='+duration,'-f','wav','-'],{maxBuffer:10e6});
   await page.route('**/api/audio/*',r=>r.fulfill({contentType:'audio/wav',body:wav}));
-  await page.goto(base+'/ブラウン管TV_配信プラットフォーム.html');
+  await page.goto(base+'/ブラウン管TV_配信プラットフォーム.html'+(mode.includes('Phase')?'?probe=phase':''));
   await page.waitForFunction(()=>window.AITuberTV?.snapshot().device==='running'&&videos.every(v=>v.readyState>=2));
   if(mode==='tvBlend')await page.evaluate(prepareBlend,clip);
   await page.evaluate(mode=>{track(mode);if(mode==='tv0')state.blur=0;video.currentTime=video.duration-2},mode);
+  if(mode.endsWith('Rec'))await page.evaluate(()=>{
+   const stream=document.getElementById('crtCanvas').captureStream(60);
+   const rec=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8',videoBitsPerSecond:3500000});
+   window.recording=new Promise(resolve=>{
+    const parts=[];
+    rec.ondataavailable=e=>parts.push(e.data);
+    rec.onstop=()=>{
+     const reader=new FileReader();
+     reader.onload=()=>resolve(reader.result.split(',')[1]);
+     reader.readAsDataURL(new Blob(parts));
+     stream.getTracks().forEach(t=>t.stop());
+    };
+   });
+   window.startClip=()=>{rec.start();setTimeout(()=>rec.stop(),3000);};
+  });
   await page.waitForFunction(()=>!video.seeking);
   peer.send(JSON.stringify({type:'utterance',id:'smooth',generation:0,mode:'avatar',url:'/api/audio/test',manifest:'/avatar/rose/manifest.json',gestures:mode.endsWith('G')?[{gesture:'deny',anchor:1},{gesture:'palm_up',anchor:4}]:[]}));
   await page.waitForFunction(()=>rows.length>0);
+  if(monitor)await monitor(page,true);
+  if(mode.endsWith('Rec'))await page.evaluate(()=>startClip());
   await page.waitForFunction(()=>AITuberTV.snapshot().id===null,null,{timeout:90000});
+  if(monitor)await monitor(page,false);
+  if(mode.endsWith('Rec'))fs.writeFileSync(process.argv[3]+'.'+mode+'.webm',Buffer.from(await page.evaluate(()=>recording),'base64'),{flag:'wx'});
  }else{
   await page.route(base+'/plain',r=>r.fulfill({contentType:'text/html',body:'<video muted></video>'}));
   await page.goto(base+'/plain');
-  await page.evaluate(async url=>{const v=document.querySelector('video');v.src=url;await v.play();plain(v)},mode==='src'?'original.mp4':'avatar/rose/videos/'+clip);
+  await page.evaluate(async ([url,pixels])=>{window.measureBody=pixels;const v=document.querySelector('video');v.src=url;await v.play();plain(v)},[mode.startsWith('src')?'original.mp4':'avatar/rose/videos/'+clip,mode.endsWith('Pixels')]);
   await page.waitForFunction(()=>document.querySelector('video').ended);
  }
  const rows=await page.evaluate(()=>rows);
