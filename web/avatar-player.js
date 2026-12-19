@@ -360,14 +360,17 @@ function frameState(item,position,now){
    ctx.setTransform(1,0,0,1,0,0);
    ctx.drawImage(video.bodyFrame,0,0);
    const mouthPose=moveFace(character,ctx,state);
+   paintVideoLips(ctx,video,mouthPose,state);
+   ctx.globalAlpha=1;ctx.setTransform(1,0,0,1,0,0);
+   character.lastKey=null;canvas.frameVersion++;
+   return canvas;
+ }
+ function paintVideoLips(ctx,video,mouthPose,state){
    const mix=state.mouthMix??1,opening=state.opening??1;
    const previous=mouthImage(video,state.previousMouth),current=mouthImage(video,state.mouth);
    const fade=mix<1&&previous!==current;
    if(fade)drawVideoMouth(ctx,video,mouthPose,previous,state.previousMouth,1,opening,state.lipWidth);
    drawVideoMouth(ctx,video,mouthPose,current,state.mouth,fade?mix:1,opening,state.lipWidth);
-   ctx.globalAlpha=1;ctx.setTransform(1,0,0,1,0,0);
-   character.lastKey=null;canvas.frameVersion++;
-   return canvas;
  }
  function drawVideoMouth(ctx,video,pose,image,shape,alpha,opening,width=1){
    const {width:w,height:h}=image,matrix=video.frameMatrix,c=matrix[0],s=matrix[1];
