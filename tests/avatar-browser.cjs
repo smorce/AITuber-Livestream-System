@@ -244,16 +244,21 @@ test('基準音声の強弱が同じ口の絵にも反映され、動画のシ�
  }finally{await browser.close();}
 });
 
-test('動画口の実素材6種とその中間で唇の線が上下に分離しない',async()=>{
+async function loadLipRenderer(page){
  const fs=require('node:fs'),path=require('node:path');
+ const read=name=>fs.readFileSync(path.join(__dirname,'..',name));
+ await page.addScriptTag({content:read('web/avatar-core.js').toString()});
+ // 本番の公開APIを変えずに、口の描画部分だけを検査する。
+ await page.addScriptTag({content:read('web/avatar-player.js').toString()
+   .replace('window.AITuberAvatarPlayer=', 'window.paint=paintVideoLips;window.moveFace=moveFace;window.AITuberAvatarPlayer=')});
+ return read;
+}
+
+test('動画口の実素材6種とその中間で唇の線が上下に分離しない',async()=>{
  const browser=await chromium.launch({channel:'chrome',headless:true});
  try{
    const page=await browser.newPage();
-   const read=name=>fs.readFileSync(path.join(__dirname,'..',name));
-   await page.addScriptTag({content:read('web/avatar-core.js').toString()});
-   // 本番の公開APIを変えずに、口の描画部分だけを検査する。
-   await page.addScriptTag({content:read('web/avatar-player.js').toString()
-     .replace('window.AITuberAvatarPlayer=', 'window.paint=paintVideoLips;window.AITuberAvatarPlayer=')});
+   const read=await loadLipRenderer(page);
    const sources=Object.fromEntries(['closed','a','i','u','e','o'].map(shape=>
      [shape,read('avatar/rose/videos/口/'+shape+'.png').toString('base64')]));
    const failures=await page.evaluate(async sources=>{
