@@ -369,6 +369,12 @@ function frameState(item,position,now){
    const mix=state.mouthMix??1,opening=state.opening??1;
    const previous=mouthImage(video,state.previousMouth),current=mouthImage(video,state.mouth);
    const fade=mix<1&&previous!==current;
+   // 閉じ口の線と幅の異なる母音を重ねると、線の両端が孤立する。
+   if(fade&&(state.mouth==='closed'||state.previousMouth==='closed')){
+     const shape=mix<.5?state.previousMouth:state.mouth;
+     drawVideoMouth(ctx,video,mouthPose,mouthImage(video,shape),shape,1,opening,state.lipWidth);
+     return;
+   }
    if(fade)drawVideoMouth(ctx,video,mouthPose,previous,state.previousMouth,1,opening,state.lipWidth);
    drawVideoMouth(ctx,video,mouthPose,current,state.mouth,fade?mix:1,opening,state.lipWidth);
  }
@@ -377,13 +383,17 @@ function frameState(item,position,now){
    ctx.globalAlpha=alpha;
    // 回転と拡大は表示中のコマで共有し、画像サイズとあごの移動をここで反映する。
    ctx.setTransform(c,s,matrix[2],c,pose.x+.5-c*w/2+s*h/2,pose.y+.5-s*w/2-c*h/2);
-   // 閉じ口の線は素材の中央より上（32行中11〜12行目）。縮小時もそこを覆う。
-   if(shape!=='closed'&&(width!==1||opening<.75||opening>1.15)){
-     opening=Math.max(.34,opening);
-     const pivot=.5-.125*Math.min(1,Math.max(0,(.75-opening)/.25,(opening-1.15)/.4));
-     if(width<1||opening<1)ctx.drawImage(video.mouths.closed,0,0,w,h);
-     ctx.drawImage(image,w*(1-width)/2,h*pivot*(1-opening),w*width,h*opening);
-   }else drawMouth(ctx,image,video.mouths.closed,shape,0,0,w,h,opening);
+   // 元動画の笑顔は閉じ口より広い。線のない肌の帯で左右の口角まで先に覆う。
+   // 中間コマでは下の口を残すため、下地は最初の一回だけ描く。
+   if(alpha===1)ctx.drawImage(video.mouths.closed,w*.36,h*.6,w*.28,h*.1,w*.24,h*.08,w*.52,h*.67);
+   if(shape==='closed'){width=1;opening=1;}
+   opening=Math.max(.34,opening);
+   const pivot=.5-.125*Math.min(1,Math.max(0,(.75-opening)/.25,(opening-1.15)/.4));
+   // 拡大しても下地の肌色が顎に届かないよう、描画先の範囲で切り取る。
+   const left=w*(1-width)/2,top=h*pivot*(1-opening);
+   const x=Math.max(left,w*.27),y=Math.max(top,h*.08);
+   const dw=Math.min(left+w*width,w*.73)-x,dh=Math.min(top+h*opening,h*.82)-y;
+   ctx.drawImage(image,(x-left)/width,(y-top)/opening,dw/width,dh/opening,x,y,dw,dh);
  }
  // 動画の上で、右の頬の下（画面の右。左の頬は手が触れる身ぶりがあるので動かさない）と、胸（服の中のボタンのまわり）を少しずらす。
  // 位置は口の枠の中心から、基準の絵の画素で（口の大きさ・傾きに合わせる）。手で隠れているコマ（faceWeights）は動かさない。
