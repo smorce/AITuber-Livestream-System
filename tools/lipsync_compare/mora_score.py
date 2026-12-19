@@ -45,7 +45,7 @@ def shape(width, height):
 def score(frames, marks):
     zero = np.flatnonzero(frames[:, 5] > 100)[0] + 72
     correct = vowels = shut = lips = 0
-    for phone, start, end in marks:
+    for phone, start, end, *_ in marks:
         if phone in ('cl', 'N'):
             continue
         center = zero + round((start+end)*30)
@@ -90,8 +90,8 @@ def evaluate(folder, metrics):
         if index not in refs:
             text = clip['text']
             refs[index] = align(text, sources[text].read_bytes())
-            for i, start in ONSETS.get(index, {}).items():
-                phone, t, _ = refs[index][i]
+            for i, start in (ONSETS.get(index, {}) | EXTRA_ONSETS.get(index, {})).items():
+                phone, t, *_ = refs[index][i]
                 errors.append((index, i, phone, start, t, round((t-start)*1000)))
         name = Path(clip['file']).stem
         data = np.loadtxt(metrics/(name+'.csv'), delimiter=',')
