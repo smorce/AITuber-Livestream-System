@@ -78,3 +78,14 @@ test('谷で既に小さな口に縮小を重ねない',()=>{
    contour:new Float32Array(24).fill(.42)};
  assert.equal(core.mouthState(s,.1).opening,.32);
 });
+
+test('弱いあの直後に強いえが来ても縦横比が逆転しない',()=>{
+ const t=core.articulate(['a','a','a','e','e','e'],[-23,-30,-29,-18,-16,-20]);
+ assert.ok(t.openings[1]/t.widths[1]>t.openings[4]/t.widths[4]);
+});
+
+test('強い母音の後の息で開き直さず、次の発声は残す',()=>{
+ const s=voice([-14,-15,-17,-33,-48,-36,-37,-38,-53,-70,-75,-20,-18]);
+ assert.equal(core.mouthState(s,6.5/24).mouth,'closed');
+ assert.notEqual(core.mouthState(s,11.5/24).mouth,'closed');
+});

@@ -193,7 +193,7 @@
    return sum;
  }
  // 動画の口は同じ絵を使う「い・う・お」も横幅と高さで区別する。
- const LIP_SIZE={a:[1,1],i:[1.10,.72],u:[.76,.91],e:[1.04,.94],o:[.89,1.37],half:[.95,.68],closed:[1,.55]};
+ const LIP_SIZE={a:[1,1],i:[1.10,.72],u:[.76,.91],e:[1.14,.66],o:[.89,1.37],half:[.95,.68],closed:[1,.55]};
  function articulate(raw,db){
    const shapes=smoothShapes(raw);
    const widths=shapes.map(shape=>LIP_SIZE[shape][0]);
@@ -201,7 +201,9 @@
      const peak=maxOf(db,Math.max(0,i-3),i+4);
      const depth=Number.isFinite(db[i])?Math.min(1,(peak-db[i])/18):1;
      const strength=Math.max(0,Math.min(1,(db[i]+40)/27));
-     return LIP_SIZE[shape][1]*(.68+.35*strength)*(1-.38*depth);
+     // 声量の谷でも、発声中の「あ」が次の強い「え」より平たくならないようにする。
+     const height=LIP_SIZE[shape][1]*(.68+.35*strength)*(1-.38*depth);
+     return shape==='a'&&db[i]>=-32?Math.max(.72,height):height;
    });
    return {shapes,widths,openings};
  }
@@ -282,6 +284,13 @@
    let mixedWindow;
    // 動画では強い子音を谷だけで閉じず、開き幅で強弱を表す。
    const states=video?db.map(d=>d<threshold?'closed':'open'):mouthOpenings(db,threshold);
+   // 強い母音の直後に一度途切れ、短い息だけが続いて休止する場合は開き直さない。
+   if(video)for(let i=2;i<states.length;i++){
+     if(states[i]!=='open'||states[i-1]!=='closed'||maxOf(db,Math.max(0,i-5),i-1)<-20)continue;
+     let end=i;
+     while(end<i+4&&states[end]==='open'&&db[end]<-35)end++;
+     if(states[end]==='closed'&&states[end+1]==='closed')states.fill('closed',i,end);
+   }
    if(moras?.length){
      // モーラ境界を越えたら次の母音へ。休止と撥音・促音は小さくし、完全な休止は上の判定で閉じる。
      const backup=moras.some(m=>m[3]<.4)?mouthTrack(channels,sampleRate,threshold,true):null;
