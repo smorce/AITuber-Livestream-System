@@ -196,6 +196,8 @@ function frameState(item,position,now){
      if(!speech)return {clip:video.rest,slot:0,time:video.graph.clips[video.rest].in??0,hold:true,rate:1,
        opening,mouth,previousMouth,mouthMix,jaw,breath,homing:false,homeDone:false};
      return {clip:shown.clip,slot:shown.slot,time:shown.time,hold:shown.hold,rate:shown.rate,plan:speech.plan,at,
+       settle:Math.min(1,Math.max(0,(position-speech.duration)/.55)),
+       audioEnd:speech.duration+speech.lead,
        opening,mouth,previousMouth,mouthMix,jaw,lipWidth:openingAt(speech.widths,position),breath,homing:!!home,homeDone:!!home?.done};
    }
    const pose=playing?timelineAt(speech.timeline,position):{name:'neutral',previous:'neutral',mix:1};
@@ -366,6 +368,36 @@ function frameState(item,position,now){
    return canvas;
  }
  function paintVideoLips(ctx,video,mouthPose,state){
+   // 発話後だけ、待機姿勢の近くで残る追跡の揺れを抑える。
+   // 口の位置だけでなく、線の高さに効く倍率と傾きも一緒に戻す。
+   if(state.settle>0&&state.mouth==='closed'){
+     const clip=video.graph.clips[video.rest];
+     const home=video.restMouth??=mouthPoseAt(clip,clip.in??0);
+     // うなずきの途中を静止と誤認しないよう、表示コマの前後0.25秒も見る。
+     const distance=p=>Math.hypot(p.x-home.x,p.y-home.y);
+     let span=distance(mouthPose);
+     for(let i=-6;i<=6&&span<5;i++){
+       if(i)span=Math.max(span,distance(mouthPoseAt(video.poseClip,video.poseTime+i/24)));
+     }
+     const t=Math.min(1,Math.max(0,(5-span)/2));
+     if(t>0){
+       const k=t*t*(3-2*t);
+       const u=state.settle;
+       let start=home;
+       if(u<1){
+         const end=videoAt(state.plan,state.audioEnd);
+         start=mouthPoseAt(video.graph.clips[end.clip],end.time);
+         if(distance(start)>4)start=mouthPose;
+       }
+       const ease=u*u*(3-2*u);
+       const mix=key=>{
+         const target=start[key]+(home[key]-start[key])*ease;
+         return mouthPose[key]+(target-mouthPose[key])*k;
+       };
+       const pose={x:mix('x'),y:mix('y'),scale:mix('scale'),angle:mix('angle')};
+       return paintMouthLayers(ctx,video,mouthMatrix(pose,0,0),pose,state);
+     }
+   }
    paintMouthLayers(ctx,video,video.frameMatrix,mouthPose,state);
  }
  function paintMouthLayers(ctx,video,matrix,mouthPose,state){

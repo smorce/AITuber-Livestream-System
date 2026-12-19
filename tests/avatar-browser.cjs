@@ -385,3 +385,54 @@ test('大きく口を開けても元動画のあごの輪郭と頬、服の外�
    }
  }finally{await browser.close();}
 });
+
+test('発話後に顔が静止している間は閉じ口の重心が上下に0.3画素以上跳ねない',async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{
+   const page=await browser.newPage(),read=await loadLipRenderer(page);
+   const graph=require('../avatar/rose/videos/videos.json');
+   const results=await page.evaluate(async({graph,src})=>{
+     const core=AITuberAvatarCore,closed=new Image();
+     closed.src='data:image/png;base64,'+src;
+     await closed.decode();
+     const canvas=document.createElement('canvas');
+     canvas.width=480;canvas.height=480;
+     const ctx=canvas.getContext('2d',{willReadFrequently:true});
+     const rest=graph.clips.findIndex(c=>c.from===graph.home);
+     const video={graph,rest,mouths:{closed}},character={video};
+     const duration=4.16;
+     const speech={...core.videoSpeech(graph,[{gesture:'shy',anchor:.16}],duration),duration};
+     function center(state,pose){
+       ctx.resetTransform();ctx.fillStyle='#fff7ee';ctx.fillRect(0,0,480,480);
+       video.frameMatrix=core.mouthMatrix(pose,0,0);
+       window.paint(ctx,video,pose,state);
+       const data=ctx.getImageData(212,198,50,28).data;
+       let sum=0,moment=0;
+       for(let i=0;i<data.length;i+=4){
+         const gray=.299*data[i]+.587*data[i+1]+.114*data[i+2];
+         const weight=Math.max(0,235-gray);
+         sum+=weight;moment+=weight*Math.floor(i/200);
+       }
+       return 198+moment/sum;
+     }
+     const ys=[];
+     for(let i=0;i<=120;i++){
+       const state=AITuberAvatarPlayer.frameState({character,speech},duration+i/60,0);
+       video.poseClip=graph.clips[state.clip];video.poseTime=state.time;
+       const pose=core.mouthPoseAt(video.poseClip,video.poseTime);
+       ys.push(center(state,pose));
+     }
+     const state=AITuberAvatarPlayer.frameState({character,speech},duration+1,0);
+     const pose=core.mouthPoseAt(graph.clips[rest],0);
+     const base=center(state,pose),large=center(state,{...pose,y:pose.y+9})-base;
+     // うなずきの途中で待機位置を通っても、顔の移動を追い続ける。
+     video.poseClip={fps:24,frames:Array.from({length:25},(_,i)=>[pose.x,pose.y+i/2,pose.angle,pose.scale])};
+     video.poseTime=4/24;
+     return {ys,large,moving:center(state,{...pose,y:pose.y+2})-base};
+   },{graph,src:lipSources(read).closed});
+   const jumps=results.ys.slice(1).map((y,i)=>Math.abs(y-results.ys[i]));
+   assert.ok(Math.max(...jumps)<.3,'Vertical jump: '+Math.max(...jumps));
+   assert.ok(Math.abs(results.moving-2)<.1,'Head motion near rest was lost');
+   assert.ok(Math.abs(results.large-9)<.1,'Large head motion was lost');
+ }finally{await browser.close();}
+});
