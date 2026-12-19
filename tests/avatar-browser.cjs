@@ -243,3 +243,196 @@ test('基準音声の強弱が同じ口の絵にも反映され、動画のシ�
    assert.ok(result.restored,'Mouth overlays accumulated during seek');
  }finally{await browser.close();}
 });
+
+async function loadLipRenderer(page){
+ const fs=require('node:fs'),path=require('node:path');
+ const read=name=>fs.readFileSync(path.join(__dirname,'..',name));
+ await page.addScriptTag({content:read('web/avatar-core.js').toString()});
+ // 本番の公開APIを変えずに、口の描画部分だけを検査する。
+ await page.addScriptTag({content:read('web/avatar-player.js').toString()
+   .replace('window.AITuberAvatarPlayer=', 'window.paint=paintVideoLips;window.moveFace=moveFace;window.AITuberAvatarPlayer=')});
+ return read;
+}
+
+function lipSources(read){
+ return Object.fromEntries(['closed','a','i','u','e','o'].map(shape=>
+   [shape,read('avatar/rose/videos/口/'+shape+'.png').toString('base64')]));
+}
+
+test('動画口の実素材6種とその中間で二本線や口角の切れ端が出ない',async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{
+   const page=await browser.newPage();
+   const read=await loadLipRenderer(page);
+   const sources=lipSources(read);
+   const failures=await page.evaluate(async sources=>{
+     const canvas=document.createElement('canvas');
+     canvas.width=75;canvas.height=32;
+     const ctx=canvas.getContext('2d',{willReadFrequently:true}),mouths={},bad=[];
+     for(const [shape,data] of Object.entries(sources)){
+       const img=mouths[shape]=new Image();
+       img.src='data:image/png;base64,'+data;
+       await img.decode();
+     }
+     const video={mouths,frameMatrix:[1,0,0,1]};
+     for(const mouth in mouths)for(const previousMouth in mouths)
+     for(const opening of [.14,.25,.32,.44,.55,.62,.68,.72,.75,.85,1,1.15,1.25,1.37,1.42])
+     for(const lipWidth of [.76,1,1.14])for(const mouthMix of [.25,.5,.75,1]){
+       ctx.resetTransform();ctx.globalAlpha=1;
+       ctx.fillStyle='#fff7ee';ctx.fillRect(0,0,75,32);
+       ctx.drawImage(mouths.closed,0,0);
+       // お礼の笑顔で、元動画の口角が左右約16画素まで伸びる。
+       ctx.fillStyle='#803e40';
+       for(const x of [20,52])ctx.fillRect(x,4,3,4);
+       window.paint(ctx,video,{x:37,y:15.5},{mouth,previousMouth,opening,lipWidth,mouthMix});
+       const pixels=ctx.getImageData(23,0,29,32).data;
+       let bands=0,last=false;
+       for(let y=0;y<32;y++){
+         let ink=false;
+         for(let x=0;x<29;x++)if(pixels[(y*29+x)*4+1]<204)ink=true;
+         if(ink&&!last)bands++;
+         last=ink;
+       }
+       const wide=ctx.getImageData(17,0,41,32).data;
+       // 閉じ口の中央には元々隙間がある。左右それぞれで、口角の外の孤立片を検査する。
+       let fragment=false;
+       for(const side of [-1,1]){
+         let seen=false,gap=0;
+         for(let i=0;i<=20;i++){
+           let ink=false;
+           for(let y=0;y<32;y++)if(wide[4*(y*41+20+i*side)+1]<212)ink=true;
+           if(ink){
+             if(seen&&gap>=2)fragment=true;
+             seen=true;gap=0;
+           }else gap++;
+         }
+       }
+       if(bands!==1||fragment)bad.push({mouth,previousMouth,opening,lipWidth,mouthMix,bands,fragment});
+     }
+     return bad;
+   },sources);
+   assert.equal(failures.length,0,JSON.stringify(failures.slice(0,3)));
+ }finally{await browser.close();}
+});
+
+test('大きく口を開けても元動画のあごの輪郭と頬、服の外縁を保つ',async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{
+   const page=await browser.newPage(),read=await loadLipRenderer(page);
+   for(const [name,index] of [['腕組み→待機.mp4',0],['照れ→照れ_話す2.mp4',134],['待機→お礼.mp4',300]]){
+     const clip=require('../avatar/rose/videos/videos.json').clips.find(c=>c.file===name);
+     const frame=require('node:child_process').execFileSync('ffmpeg',[
+       '-v','error','-i',require('node:path').join(__dirname,'../avatar/rose/videos',clip.file),
+       '-vf','select=eq(n\\,'+index+')','-frames:v','1','-f','image2pipe','-vcodec','png','-'
+     ]);
+     const result=await page.evaluate(async({clip,index,images})=>{
+       const core=AITuberAvatarCore,pose=core.mouthPoseAt(clip,index/clip.fps);
+       const mouths={};
+       for(const [key,data] of Object.entries(images)){
+         const img=mouths[key]=new Image();
+         img.src='data:image/png;base64,'+data;
+         await img.decode();
+       }
+       const bodyFrame=mouths.frame,canvas=document.createElement('canvas');
+       canvas.width=bodyFrame.width;canvas.height=bodyFrame.height;
+       const ctx=canvas.getContext('2d',{willReadFrequently:true});
+       const video={mouths,bodyFrame,framePose:pose,frameMatrix:core.mouthMatrix(pose,0,0),frameWeights:core.faceWeights(clip,index/clip.fps)};
+       const x=Math.round(pose.x),y=Math.round(pose.y);
+       // 顎先とその左右で、肌から輪郭線に変わる最初の行を比較する。
+       function profile(){
+         const pixels=ctx.getImageData(x-38,y-18,77,50).data;
+         return Array.from({length:77},(_,i)=>{
+           const u=Math.abs(i-38);
+           for(let j=18+Math.floor(12-.021*u*u);j<50;j++)
+             if(pixels[4*(77*j+i)+1]<170)return j-18;
+           return -20;
+         });
+       }
+       ctx.drawImage(bodyFrame,0,0);
+       // 胸の呼吸で赤い服の外縁が動かないことを、各行の左右端で確認する。
+       function jacket(){
+         const {width,height}=canvas;
+         const pixels=ctx.getImageData(0,0,width,height).data,edges=[];
+         for(let row=y+80;row<Math.min(height,y+190);row++){
+           let left=width,right=-1;
+           for(let col=0;col<width;col++){
+             const i=4*(row*width+col);
+             if(pixels[i]>70&&pixels[i+1]<70&&pixels[i+2]<80){
+               left=Math.min(left,col);right=col;
+             }
+           }
+           edges.push(left,right);
+         }
+         return edges;
+       }
+       const source=profile(),profiles=[],edges=jacket();
+       window.moveFace({video},ctx,{breath:core.VIDEO_BREATH_PX});
+       const inhale=jacket();
+       ctx.resetTransform();ctx.drawImage(bodyFrame,0,0);
+       window.moveFace({video},ctx,{jaw:1});
+       profiles.push(profile());
+       for(const [jaw,opening] of [[0,1],[.5,1],[1,1],[1,1.42]]){
+         ctx.resetTransform();ctx.drawImage(bodyFrame,0,0);
+         const center=window.moveFace({video},ctx,{jaw});
+         window.paint(ctx,video,center,{mouth:opening>1?'i':'a',opening,lipWidth:opening>1?.89:1});
+         profiles.push(profile());
+       }
+       return {source,profiles,edges,inhale};
+     },{clip,index,images:{frame:frame.toString('base64'),...lipSources(read)}});
+     assert.ok(result.source.every(y=>y>-20)&&result.source[38]>result.source[0]);
+     assert.deepEqual(result.inhale,result.edges,name);
+     for(const profile of result.profiles)assert.deepEqual(profile,result.source,name);
+   }
+ }finally{await browser.close();}
+});
+
+test('発話後に顔が静止している間は閉じ口の重心が上下に0.3画素以上跳ねない',async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{
+   const page=await browser.newPage(),read=await loadLipRenderer(page);
+   const graph=require('../avatar/rose/videos/videos.json');
+   const results=await page.evaluate(async({graph,src})=>{
+     const core=AITuberAvatarCore,closed=new Image();
+     closed.src='data:image/png;base64,'+src;
+     await closed.decode();
+     const canvas=document.createElement('canvas');
+     canvas.width=480;canvas.height=480;
+     const ctx=canvas.getContext('2d',{willReadFrequently:true});
+     const rest=graph.clips.findIndex(c=>c.from===graph.home);
+     const video={graph,rest,mouths:{closed}},character={video};
+     const duration=4.16;
+     const speech={...core.videoSpeech(graph,[{gesture:'shy',anchor:.16}],duration),duration};
+     function center(state,pose){
+       ctx.resetTransform();ctx.fillStyle='#fff7ee';ctx.fillRect(0,0,480,480);
+       video.frameMatrix=core.mouthMatrix(pose,0,0);
+       window.paint(ctx,video,pose,state);
+       const data=ctx.getImageData(212,198,50,28).data;
+       let sum=0,moment=0;
+       for(let i=0;i<data.length;i+=4){
+         const gray=.299*data[i]+.587*data[i+1]+.114*data[i+2];
+         const weight=Math.max(0,235-gray);
+         sum+=weight;moment+=weight*Math.floor(i/200);
+       }
+       return 198+moment/sum;
+     }
+     const ys=[];
+     for(let i=0;i<=120;i++){
+       const state=AITuberAvatarPlayer.frameState({character,speech},duration+i/60,0);
+       video.poseClip=graph.clips[state.clip];video.poseTime=state.time;
+       const pose=core.mouthPoseAt(video.poseClip,video.poseTime);
+       ys.push(center(state,pose));
+     }
+     const state=AITuberAvatarPlayer.frameState({character,speech},duration+1,0);
+     const pose=core.mouthPoseAt(graph.clips[rest],0);
+     const base=center(state,pose),large=center(state,{...pose,y:pose.y+9})-base;
+     // うなずきの途中で待機位置を通っても、顔の移動を追い続ける。
+     video.poseClip={fps:24,frames:Array.from({length:25},(_,i)=>[pose.x,pose.y+i/2,pose.angle,pose.scale])};
+     video.poseTime=4/24;
+     return {ys,large,moving:center(state,{...pose,y:pose.y+2})-base};
+   },{graph,src:lipSources(read).closed});
+   const jumps=results.ys.slice(1).map((y,i)=>Math.abs(y-results.ys[i]));
+   assert.ok(Math.max(...jumps)<.3,'Vertical jump: '+Math.max(...jumps));
+   assert.ok(Math.abs(results.moving-2)<.1,'Head motion near rest was lost');
+   assert.ok(Math.abs(results.large-9)<.1,'Large head motion was lost');
+ }finally{await browser.close();}
+});

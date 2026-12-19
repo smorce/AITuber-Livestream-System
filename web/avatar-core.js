@@ -192,7 +192,77 @@
    }
    return sum;
  }
- function mouthTrack(channels,sampleRate,threshold=THRESHOLDS.half){
+ // 動画の口は同じ絵を使う「い・う・お」も横幅と高さで区別する。
+ const LIP_SIZE={a:[1,1],i:[1.10,.72],u:[.76,.91],e:[1.14,.66],o:[.89,1.37],half:[.95,.68],closed:[1,.55]};
+ function articulate(raw,db){
+   const shapes=smoothShapes(raw);
+   const widths=shapes.map(shape=>LIP_SIZE[shape][0]);
+   const openings=shapes.map((shape,i)=>{
+     const peak=maxOf(db,Math.max(0,i-3),i+4);
+     const depth=Number.isFinite(db[i])?Math.min(1,(peak-db[i])/18):1;
+     const strength=Math.max(0,Math.min(1,(db[i]+40)/27));
+     // 声量の谷でも、発声中の「あ」が次の強い「え」より平たくならないようにする。
+     const height=LIP_SIZE[shape][1]*(.68+.35*strength)*(1-.38*depth);
+     return shape==='a'&&db[i]>=-32?Math.max(.72,height):height;
+   });
+   return {shapes,widths,openings};
+ }
+ // 休止の両端だけは約10ms刻みで切る。短い谷は従来の浅い閉じに任せる。
+ const GATE_RATE=96,VIDEO_FADE=.028;
+ function videoEnvelope(channels,sampleRate){
+   const step=sampleRate/GATE_RATE,length=channels[0]?.length||0;
+   const quiet=new Uint8Array(Math.ceil(length/step));
+   const strong=new Uint8Array(quiet.length),power=new Float32Array(quiet.length);
+   let start=0;
+   for(let i=0;i<quiet.length;i++){
+     const lo=Math.round(i*step),hi=Math.min(length,Math.round((i+1)*step));
+     let energy=0;
+     for(const channel of channels)for(let j=lo;j<hi;j++)energy+=channel[j]*channel[j];
+     power[i]=energy/Math.max(1,(hi-lo)*channels.length);
+     strong[i]=energy>(hi-lo)*channels.length*.00316;
+     if(energy>=(hi-lo)*channels.length*10**(-46/10))start=i+1;
+     else if(i-start===5)quiet.fill(1,start,i+1);
+     else if(i-start>5)quiet[i]=1;
+   }
+   // 24Hzの開き幅は次の母音を補間する。短い谷では96Hzの包絡線で開きを抑える。
+   const contour=new Float32Array(power.length).fill(Infinity);
+   for(let i=0;i<power.length;i++){
+     if(power[i]>=.0001)continue;
+     if(power[i-1]<.0001||power[i+1]<.0001)contour[i]=.44;
+   }
+   return {quiet,strong,power,contour};
+ }
+ function videoMouthTrack(channels,sampleRate,moras){
+   const track=mouthTrack(channels,sampleRate,-40,true,moras);
+   const {quiet,strong,power,contour}=videoEnvelope(channels,sampleRate);
+   // 直前が強い拍なら開きを浅くしてから接触時間だけ閉じる。促音で強い母音を切らない。
+   for(const [phone,from,to,confidence=1] of moras||[]){
+     if(confidence<.4)continue;
+     const lip=/^[mpb]/.test(phone);
+     if(!lip&&phone!=='cl')continue;
+     const tick=Math.round(from*GATE_RATE);
+     // 有声破裂音の先行振動と母音の間に閉鎖があれば、強い破裂まで唇を保つ。
+     if(phone.startsWith('b')){
+       const stop=Math.min(power.length,Math.round(to*GATE_RATE));
+       let gap=tick;
+       while(gap<stop&&!quiet[gap])gap++;
+       if(gap>tick&&gap<stop&&maxOf(power,tick,gap)<.00316&&
+          maxOf(power,gap,stop)>4*maxOf(power,tick,gap))quiet.fill(1,tick,gap);
+     }
+     const fast=moras[0].length>3&&(to-from<.12||strong[tick-3]);
+     if(!lip&&(strong[tick]||strong[tick+1]||to-from<.05))continue;
+     if(fast&&lip){
+       const prev=Math.floor(from*SHAPE_RATE)-1;
+       if(prev>=0)track.openings[prev]*=.78;
+     }
+     // 60fpsで少なくとも1コマは閉じるように、速い拍でも96Hzの2枠を使う。
+     const begin=lip?from-(fast ? 2/GATE_RATE : .042):from;
+     const end=lip?from:Math.min(to,from+.065);
+     quiet.fill(1,Math.max(0,Math.round(begin*GATE_RATE)),Math.round(end*GATE_RATE));
+   }
+   return {...track,quiet,contour};
+ }
+ function mouthTrack(channels,sampleRate,threshold=THRESHOLDS.half,video=false,moras=null){
    const channel=channels[0],length=channel?.length||0,db=[];
    const right=channels.length===2&&channel instanceof Float32Array&&channels[1] instanceof Float32Array?channels[1]:null;
    // RMS は二乗し、母音判定は +0 から加算するので、入力の -0 が残っても結果は同じ。
@@ -212,20 +282,51 @@
    }
    // 開いたコマの母音は、コマの真ん中 40ms で判定する。
    let mixedWindow;
-   const shapes=mouthOpenings(db,threshold).map((state,i)=>{
+   // 動画では強い子音を谷だけで閉じず、開き幅で強弱を表す。
+   const states=video?db.map(d=>d<threshold?'closed':'open'):mouthOpenings(db,threshold);
+   // 強い母音の直後に一度途切れ、短い息だけが続いて休止する場合は開き直さない。
+   if(video)for(let i=2;i<states.length;i++){
+     if(states[i]!=='open'||states[i-1]!=='closed'||maxOf(db,Math.max(0,i-5),i-1)<-20)continue;
+     let end=i;
+     while(end<i+4&&states[end]==='open'&&db[end]<-35)end++;
+     if(states[end]==='closed'&&states[end+1]==='closed')states.fill('closed',i,end);
+   }
+   if(moras?.length){
+     // モーラ境界を越えたら次の母音へ。休止と撥音・促音は小さくし、完全な休止は上の判定で閉じる。
+     const backup=moras.some(m=>m[3]<.4)?mouthTrack(channels,sampleRate,threshold,true):null;
+     let index=0;
+     const targets=states.map((state,i)=>{
+       const t=(i+.5)/SHAPE_RATE;
+       while(index+1<moras.length&&t>=moras[index][2])index++;
+       const [phone,from,to,confidence=1]=moras[index];
+       if(confidence<.4)return backup.shapes[i];
+       if(state==='closed')return state;
+       if(t<from-.025||t>to+.025||phone==='N'||phone==='cl')return 'half';
+       return phone.slice(-1);
+     });
+     return articulate(targets,db);
+   }
+   function classify(segment){
+     const vowel=vowelOf(segment,sampleRate);
+     // 定型文「何」「まあ」で観測した広い山。直前の LPC 解析の約1.24・1.44 kHz を使う。
+     if(video&&vowel==='o'&&bandEnv[11]>10&&bandEnv[12]>10)return 'a';
+     return vowel;
+   }
+   const shapes=states.map((state,i)=>{
      if(state!=='open')return state;
      const start=Math.max(0,Math.round((i+.5)*frame-span/2)),end=Math.min(length,start+span);
      if(mono){
        const segment=mono.subarray(start,end);
-       return segment.length>=span/2?vowelOf(segment,sampleRate):'closed';
+       return segment.length>=span/2?classify(segment):'closed';
      }
      const size=end-start;
      if(size<span/2)return 'closed';
      mixedWindow??=new Float32Array(Math.min(length,span));
      if(right)for(let j=0;j<size;j++)mixedWindow[j]=stereoSample(channel[start+j],right[start+j]);
      else for(let j=0;j<size;j++)mixedWindow[j]=mixed(start+j);
-     return vowelOf(size===mixedWindow.length?mixedWindow:mixedWindow.subarray(0,size),sampleRate);
+     return classify(size===mixedWindow.length?mixedWindow:mixedWindow.subarray(0,size));
    });
+   if(video)return articulate(shapes,db);
    // 同じ母音を発している間も、声の強弱であごの開きが変わる。安定した長音には周期運動を足さない。
    const openings=db.map(d=>.58+.47*Math.max(0,Math.min(1,(d-threshold)/30)));
    const settled=settleSmallMouths(smoothShapes(shapes));
@@ -253,11 +354,12 @@
  }
  // 口の形が変わったコマの始めの MOUTH_FADE 秒は、前の口と重ねる（絵の差し替えで口が跳ばないように）。
  const MOUTH_FADE=.015;
- function mouthMixAt(shapes,position){
+ function mouthMixAt(shapes,position,fade=MOUTH_FADE){
    const mouth=shapeAt(shapes,position);
    if(!(position>=0))return {mouth,previous:mouth,mix:1};
    const i=Math.floor(position*SHAPE_RATE),previous=i>0?shapes[i-1]||'closed':'closed';
-   const mix=ease((position-i/SHAPE_RATE)/MOUTH_FADE);
+   const duration=mouth==='closed'||previous==='closed'?MOUTH_FADE:fade;
+   const mix=ease((position-i/SHAPE_RATE)/duration);
    return previous===mouth||mix>=1?{mouth,previous:mouth,mix:1}:{mouth,previous,mix};
  }
  // 開いた口に挟まれた1コマだけの閉じ（音節の切れ目）。描くと1コマだけ閉じてすぐ開き、ガタついて見える。
@@ -285,9 +387,12 @@
  // 口（形・開き・あご）だけを mouthLead 秒先の音声に合わせる。体・終わりの判定は position のまま。
  function mouthState(speech,position){
    const at=position+(speech?.mouthLead??0),on=!!speech&&Number.isFinite(at)&&at<speech.duration;
+   if(speech?.quiet?.[Math.floor(at*GATE_RATE)])return {opening:1,mouth:'closed',previousMouth:'closed',mouthMix:1,jaw:0};
    const blip=on?blipAt(speech.shapes,speech.openings,at):null;
-   const mouth=blip??(on?mouthMixAt(speech.shapes,at):{mouth:'closed',previous:'closed',mix:1});
-   const opening=blip?blip.opening:on?openingAt(speech.openings,at):1;
+   const mouth=blip??(on?mouthMixAt(speech.shapes,at,speech.widths?VIDEO_FADE:MOUTH_FADE):{mouth:'closed',previous:'closed',mix:1});
+   // 小さい口をさらに縮めると閉じたように見えるため、上限だけを設ける。
+   const limit=speech?.contour?.[Math.floor(at*GATE_RATE)]??Infinity;
+   const opening=Math.min(limit,blip?blip.opening:on?openingAt(speech.openings,at):1);
    return {opening,mouth:mouth.mouth,previousMouth:mouth.previous,mouthMix:mouth.mix,jaw:on&&speech.jaw?jawAt(speech.jaw,at):0};
  }
  // 音声を予約するまでの遅らせ（描画の準備は別）。口を先に進める分も待ち、語頭の口を欠かさない。
@@ -1321,7 +1426,7 @@ function easedAt(s,u){
    };
    return {chin:at(clip.face?.chin),chest:at(clip.face?.chest)};
  }
- const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,planTimeAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_LOOP_RATE,VIDEO_FIT_TRAVEL,VIDEO_FIT_EARLY,VIDEO_FIT_LATE,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
+ const api={TRACE_SPAN,traceRows,markRows,bufferedAhead,stallProbe,videoFrameTime,mouthDraws,shownTime,smoothOpenings,mouthAliases,videoDiag,planClips,HOME_GRACE,homeReturn,videoSeek,videoSeekPlan,FRAME_LAG,FRAME_LAG_STEP,frameLag,VIDEO_STALL,videoStall,VIDEO_EVENT_LOG,VIDEO_EVENT_MERGE,VIDEO_LAG,videoEventLog,switchLag,renderGap,VIDEO_LOOP_REPEAT_MAX,VIDEO_LOOP_NEUTRAL,videoRoute,videoPlan,videoAt,planTimeAt,videoLead,videoSpeech,videoPreseeks,videoSlots,videoSkipsIn,jawTrack,jawAt,videoBreath,faceSpot,faceWeights,VIDEO_BREATH_PX,VIDEO_FIT_TAILS,VIDEO_FIT_LOOP,VIDEO_LOOP_RATE,VIDEO_FIT_TRAVEL,VIDEO_FIT_EARLY,VIDEO_FIT_LATE,VIDEO_FIT_RETURN,VIDEO_FIT_TAIL,VIDEO_FIT_EASE,VIDEO_FIT_RATE,VIDEO_FIT_LAST,VIDEO_LATE,VIDEO_HOP,VIDEO_RATE_MAX,VIDEO_LEAD_MAX,VIDEO_SETTLE,mouthPoseAt,mouthMatrix,mouthMixAt,mouthState,audioDelay,MOUTH_FADE,breathAt,bodyMotion,gazeTimeline,gazeAt,mouthLevels,mouthAt,vowelOf,mouthTrack,videoMouthTrack,articulate,openingAt,mouthShapes,smoothShapes,settleSmallMouths,shapeAt,gestureLead,poseAt,blinkAt,eyesAt,timelineAt,phrases,poseTimeline,avatarOpacity,
    MOUTH_RATE,SHAPE_RATE,GESTURE_LEAD,GESTURE_HOLD,LAYER_FADE,IN_SECONDS,FADE_SECONDS};
  if(typeof module!=='undefined')module.exports=api;else root.AITuberAvatarCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

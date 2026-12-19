@@ -530,3 +530,36 @@ def test_avatar_reply_hides_alternative_tags_and_sends_spare_candidates(monkeypa
         assert segments == [{'text':'ちがう。','gesture':'deny','candidates':['smile','deny']}]
     anchors = server.text_anchors(segments, [('ちがう。', wav([(1.0, 0.5)]))])
     assert anchors == [{'gesture': 'deny', 'anchor': anchors[0]['anchor'], 'candidates': ['smile']}]
+
+
+def test_mora_worker_opt_in(monkeypatch):
+    from test_avatar import wav
+    monkeypatch.setitem(server.CONFIG, 'avatar', {'enabled': True, 'manifest': 'avatar/rose/manifest.json',
+                                                 'mora_lipsync': True})
+    expected = [['ma', .1, .25]]
+    monkeypatch.setattr(server, 'plan_moras', lambda chunks: expected if chunks[0][0] == 'ま' else [])
+    async def run():
+        h = Hub()
+        sent = asyncio.Queue()
+
+        class Owner:
+            async def send_json(self, event):
+                await sent.put(event)
+
+        async def synthesize(text):
+            return wav([(.1, 0), (.15, .5)])
+
+        h.owner, h.ready = Owner(), True
+        monkeypatch.setattr(h.speech, 'synthesize', synthesize)
+        h.jobs.put_nowait(('test', 0, 'ま', False))
+        worker = asyncio.create_task(h.worker())
+        try:
+            event = await asyncio.wait_for(sent.get(), timeout=2)
+            assert event['moras'] == expected
+            h.release_current('test')
+            assert not h.moras
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(run())

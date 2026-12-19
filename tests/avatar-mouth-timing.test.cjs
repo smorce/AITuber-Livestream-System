@@ -79,10 +79,9 @@ test('音声が終わったら口は閉じる（映っているコマが遅れ�
  assert.notEqual(mouthTime({frameState},DURATION-.2,0),null);
 });
 
-test('映っているコマが遅れているときは、口もそのコマの音声の位置に合わせる（音声より先には出さない）',()=>{
+test('体が停止・復帰しても音声の位置から口を決める',()=>{
  const {frameState}=player();
- // 体の映像が 0.2 秒遅れている（止まりかけ）→ 口も 0.2 秒手前のコマに合わせる（口だけ先に進めない）。
- close(mouthTime({frameState},3,.2),2.8,1/24+.001);
+ for(const lag of [.2,.7,1.1,0])close(mouthTime({frameState},3,lag),3,1/24+.001);
  // 体の映像が予定より進んでいる → 口は音声の位置で止める（音より先に出さない）。
  close(mouthTime({frameState},3,-.1),3,1/24+.001);
 });
