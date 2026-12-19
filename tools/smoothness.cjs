@@ -16,7 +16,7 @@ function pair(x,first,last){
  if(!(x>=first&&x<=last))return null;
  return [Math.floor(x),Math.ceil(x),x%1];
 }
-module.exports={sample,steps,pair};
+module.exports={sample,steps,pair,serve,run,base};
 
 // 試作は切れ目のない検証区間に限定し、前後の絵をあらかじめメモリに置く。
 async function prepareBlend(file){
