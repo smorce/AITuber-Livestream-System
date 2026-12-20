@@ -15,6 +15,7 @@ import time
 from uuid import uuid4
 import wave
 
+import anyio
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
@@ -297,17 +298,21 @@ async def run_codex(config, prompt):
             raise RuntimeError(f'codex exited with {process.returncode}: ' + ' / '.join(tail))
         return output.read_text(encoding='utf-8').strip()
     except BaseException:
-        if process.returncode is None:
-            if os.name == 'nt':
-                killer = await asyncio.create_subprocess_exec('taskkill', '/T', '/F', '/PID', str(process.pid),
-                                                              stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                await killer.wait()
-            else:
-                process.kill()
-            await process.wait()
+        # チャットが切れたときの中断は、後始末の await も中断し続ける。守らないと codex が裏で動き続ける。
+        with anyio.move_on_after(10, shield=True):
+            if process.returncode is None:
+                if os.name == 'nt':
+                    killer = await asyncio.create_subprocess_exec('taskkill', '/T', '/F', '/PID', str(process.pid),
+                                                                  stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                    await killer.wait()
+                else:
+                    process.kill()
+                await process.wait()
         raise
     finally:
-        output.unlink(missing_ok=True)
+        # ファイルを消せなくても、返答や中断を別の失敗にすり替えない。
+        with suppress(OSError):
+            output.unlink(missing_ok=True)
 
 
 def join_wavs(chunks):
@@ -666,6 +671,17 @@ async def speak_preset(index: int):
     return {'id': ident, 'text': shown}
 
 
+class ClosingStreamingResponse(StreamingResponse):
+    """相手が切れて yield で止まった本文も必ず閉じ、持っているロックをすぐ放す。"""
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
 @app.post('/v1/chat/completions')
 async def chat(request: Request):
     body = await request.json()
@@ -748,7 +764,7 @@ async def chat(request: Request):
                 yield sse({'error': {'message': f'LLM request failed: {exc}'}})
             finally:
                 hub.llm_task = None
-    return StreamingResponse(stream(), media_type='text/event-stream', headers={'Cache-Control': 'no-store'})
+    return ClosingStreamingResponse(stream(), media_type='text/event-stream', headers={'Cache-Control': 'no-store'})
 
 
 @app.post('/api/clear')

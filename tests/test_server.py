@@ -425,6 +425,68 @@ def test_codex_failure_is_reported_to_chat(monkeypatch):
         assert not server.hub.reserved
 
 
+def test_chat_disconnect_releases_llm_lock(monkeypatch):
+    # 切れたあとの後始末が失敗すると、エラー文の送信で止まった stream がロックを持ったまま残り、次のチャットを受け付けなくなる。
+    monkeypatch.setitem(server.CONFIG, 'llm', CODEX_LLM)
+    monkeypatch.setattr(server, 'hub', server.Hub())
+    async def run():
+        started = asyncio.Event()
+        async def run_codex(config, prompt):
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                raise PermissionError('reply file is in use')
+        monkeypatch.setattr(server, 'run_codex', run_codex)
+        body = json.dumps({'messages': [{'role': 'user', 'content': 'やあ'}]}).encode()
+        requests = [{'type': 'http.request', 'body': body, 'more_body': False}]
+        async def receive():
+            if requests:
+                return requests.pop()
+            await started.wait()
+            return {'type': 'http.disconnect'}
+        async def send(message):
+            await asyncio.sleep(0)
+        scope = {'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.3'}, 'http_version': '1.1', 'method': 'POST',
+                 'scheme': 'http', 'path': '/v1/chat/completions', 'raw_path': b'/v1/chat/completions', 'query_string': b'',
+                 'headers': [(b'host', b'127.0.0.1')], 'client': ('127.0.0.1', 1), 'server': ('127.0.0.1', 80)}
+        await asyncio.wait_for(app(scope, receive, send), 10)
+        assert started.is_set()
+        assert not server.hub.llm_lock.locked()
+        assert server.hub.llm_task is None
+    asyncio.run(run())
+
+
+def test_run_codex_kills_process_tree_when_client_disconnects(tmp_path, monkeypatch):
+    # 本物の codex と同じく、起動したプロセスの子が返答を書く。anyio の中断は後始末の await も中断し続ける。
+    import sys
+    import anyio
+    marker, ready = tmp_path / 'survived', tmp_path / 'ready'
+    grandchild = tmp_path / 'grandchild.py'
+    grandchild.write_text(
+        'import sys, time, pathlib\n'
+        'reply = open(sys.argv[1], "w")\n'
+        'pathlib.Path(sys.argv[2]).touch()\n'
+        'time.sleep(3)\n'
+        'pathlib.Path(sys.argv[3]).touch()\n', encoding='utf-8')
+    child = tmp_path / 'child.py'
+    child.write_text('import subprocess, sys\nsubprocess.call([sys.executable, *sys.argv[1:]])\n', encoding='utf-8')
+    monkeypatch.setattr(server, 'ROOT', tmp_path)
+    monkeypatch.setattr(server, 'codex_command', lambda config, workdir, output: [
+        sys.executable, str(child), str(grandchild), str(output), str(ready), str(marker)])
+    async def run():
+        async with anyio.create_task_group() as group:
+            group.start_soon(server.run_codex, CODEX_LLM, 'やあ')
+            with anyio.fail_after(10):
+                while not ready.exists():
+                    await anyio.sleep(.05)
+            group.cancel_scope.cancel()
+        await asyncio.sleep(3.5)
+    asyncio.run(run())
+    assert not marker.exists()
+    assert list((tmp_path / '.runtime/codex-llm').iterdir()) == []
+
+
 PRESETS = [{'label': '否定', 'text': '[deny]違うわよ。[emphasis]大事なのはここ。'},
            {'label': 'あいさつ', 'text': 'こんばんは。'}]
 
