@@ -60,13 +60,14 @@ const finished=/音声再生完了|失敗|中止/;
  await tv.goto(tvUrl);await ready(tv);
  const chat=chatCtx.pages()[0]||await chatCtx.newPage();watch(chat);
  await chat.goto(base+'/');await chat.waitForSelector('#input');
- const count=()=>chat.evaluate(re=>[...document.querySelectorAll('[data-speech-id]')].filter(r=>new RegExp(re).test(r.textContent)).length,finished.source);
+ // チャット画面は音声の行を 40 件までしか残さないので、行の数ではなく、送る前になかった行の完了を待つ。
+ const ids=()=>chat.evaluate(()=>[...document.querySelectorAll('[data-speech-id]')].map(r=>r.dataset.speechId));
  for(let i=0;i<prompts.length;i++){
   if(i===reloadIndex&&i>0){note('step','TV の画面を開き直す');await tv.reload();await ready(tv);}
-  const before=await count();
+  const before=await ids();
   await chat.fill('#input',prompts[i]);await chat.press('#input','Enter');
   note('step',`送信 ${i+1}/${prompts.length}: ${prompts[i]}`);
-  await chat.waitForFunction(([n,re])=>[...document.querySelectorAll('[data-speech-id]')].filter(r=>new RegExp(re).test(r.textContent)).length>n,[before,finished.source],{timeout:240000,polling:500})
+  await chat.waitForFunction(([old,re])=>[...document.querySelectorAll('[data-speech-id]')].some(r=>!old.includes(r.dataset.speechId)&&new RegExp(re).test(r.textContent)),[before,finished.source],{timeout:240000,polling:500})
    .catch(()=>note('step','完了待ちがタイムアウト'));
   note('step','状態: '+await chat.evaluate(()=>[...document.querySelectorAll('[data-speech-id]')].pop()?.textContent??''));
   await tv.waitForTimeout(1500);
