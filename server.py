@@ -1010,12 +1010,22 @@ async def legacy_tv(request: Request):
     return RedirectResponse('/' + TV + suffix, status_code=307)
 
 
+@app.get('/favicon.ico')
+async def favicon():
+    return Response(status_code=204)
+
+
+# 動画は Chrome の HTTP キャッシュに入れない。Range 要求で入った動画は、次の読み込みが
+# ERR_CACHE_OPERATION_NOT_SUPPORTED で失敗することがあり、その間アバターの体の映像が止まる。
+ASSET_CACHE = {'.html': 'no-cache', '.js': 'no-cache', '.mp4': 'no-store'}
+
+
 @app.get('/{path:path}')
 async def assets(request: Request, path: str):
     if path not in PUBLIC:
         raise HTTPException(404, 'Asset not found')
-    return await _static_file_response(
-        request, ROOT / path, {'Cache-Control': 'no-cache'} if Path(path).suffix in ('.html', '.js') else None)
+    cache = ASSET_CACHE.get(Path(path).suffix)
+    return await _static_file_response(request, ROOT / path, {'Cache-Control': cache} if cache else None)
 
 
 if __name__ == '__main__':

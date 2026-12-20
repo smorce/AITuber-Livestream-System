@@ -127,6 +127,21 @@ def test_only_public_assets_served():
         assert client.get('/web/playback-core.js').status_code == 200
 
 
+def test_videos_bypass_browser_cache():
+    # Chrome の HTTP キャッシュに Range 要求の動画が入ると ERR_CACHE_OPERATION_NOT_SUPPORTED で読み込みが失敗し、体の映像が止まる。
+    from urllib.parse import quote
+    with TestClient(app) as client:
+        for path in [p for p in server.PUBLIC if p.endswith('.mp4')][:3]:
+            url = '/' + quote(path, safe='/')
+            assert client.get(url).headers.get('cache-control') == 'no-store'
+            assert client.get(url, headers={'Range': 'bytes=0-15'}).headers.get('cache-control') == 'no-store'
+
+
+def test_favicon_returns_no_content():
+    with TestClient(app) as client:
+        assert client.get('/favicon.ico').status_code == 204
+
+
 def test_reject_cross_origin_clear():
     with TestClient(app) as client:
         assert client.post('/api/clear', headers={'Origin':'https://example.com'}).status_code == 403
