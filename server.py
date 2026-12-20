@@ -1032,7 +1032,7 @@ async def favicon():
 
 
 # 動画は Chrome の HTTP キャッシュに入れない。Range 要求で入った動画は、次の読み込みが
-# ERR_CACHE_OPERATION_NOT_SUPPORTED で失敗することがあり、その間アバターの体の映像が止まる。
+# ERR_CACHE_OPERATION_NOT_SUPPORTED で失敗することがある。
 ASSET_CACHE = {'.html': 'no-cache', '.js': 'no-cache', '.mp4': 'no-store'}
 
 

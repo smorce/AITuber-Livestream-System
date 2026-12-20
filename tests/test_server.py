@@ -128,7 +128,7 @@ def test_only_public_assets_served():
 
 
 def test_videos_bypass_browser_cache():
-    # Chrome の HTTP キャッシュに Range 要求の動画が入ると ERR_CACHE_OPERATION_NOT_SUPPORTED で読み込みが失敗し、体の映像が止まる。
+    # Chrome の HTTP キャッシュに Range 要求の動画が入ると ERR_CACHE_OPERATION_NOT_SUPPORTED で読み込みが失敗することがある。
     from urllib.parse import quote
     with TestClient(app) as client:
         for path in [p for p in server.PUBLIC if p.endswith('.mp4')][:3]:
