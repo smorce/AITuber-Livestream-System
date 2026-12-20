@@ -85,6 +85,9 @@
  // 予定の全部を一度に読み始めると、再生中の動画の読み込みと取り合いになり、readyState が 2 に落ちてコマが届かなくなる
  // （2026-12-17 の長い発話の止まり）。読み始めが遅れても、実際に使うのは数秒後なので間に合う。
  const VIDEO_LOAD_AHEAD=4;
+ // Chrome は使っていない動画を休ませ、デコーダーを手放す。休んだまま切り替えると、その瞬間に作り直しが入り、
+ // 描画が止まることがある。頭出しから VIDEO_WAKE 秒たった動画は、同じ位置へでも seek を出して先に起こしておく。
+ const VIDEO_WAKE=4,wokenAt=new WeakMap();
  function clipElement(video,index,slot=0){
    const clip=video.graph.clips[index];
    video.loaded=[index,...video.loaded.filter(i=>i!==index)];
@@ -103,7 +106,7 @@
      const c=video.graph.clips[old];
      c.elements=c.elements.map(e=>{
        if(!e||e===video.active)return e;
-       e.removeAttribute('src');e.load();return undefined;
+       video.awake?.delete(e);e.removeAttribute('src');e.load();return undefined;
      });
    }
    return clip.elements[slot];
@@ -123,7 +126,7 @@
    if(index<0||video.loaded.includes(index))return;
    const c=video.graph.clips[index];
    c.elements=c.elements.map(e=>e===element?undefined:e);
-   element.removeAttribute('src');element.load();
+   video.awake?.delete(element);element.removeAttribute('src');element.load();
  }
  function load(manifestUrl){
    if(!characters.has(manifestUrl))characters.set(manifestUrl,loadCharacter(manifestUrl).catch(error=>{characters.delete(manifestUrl);throw error;}));
@@ -152,15 +155,27 @@
    const timeline=poseTimeline(levels,duration,{poses:character.poses,tags:character.tags,calm:character.calm,cues,seed});
    return {character,gestures:cues,levels,shapes,openings,gaze:gazeTimeline(levels,duration,seed),duration,timeline,lead:gestureLead(cues),mouthLead,audioStart:null};
  }
+ // 起こした動画も、待機中の動画が多いと切り替えの前にまた休まされるので、速度 0 の再生状態で待たせておく。
+ function keepAwake(video,element){
+   if(element===video.active||video.awake.has(element))return;
+   video.awake.add(element);element.playbackRate=0;element.play().catch(()=>{});
+ }
+ function letSleep(video){
+   for(const element of video.awake??[])if(element!==video.active)element.pause();
+   video.awake?.clear();
+ }
  // 使う再生器を、次に使う位置へ前もって合わせる（前の発話で最後まで流した動画も、毎回合わせ直す）。
  // 発話の始めは全部の区間、切り替えのたびに after 秒より後の区間。映っている動画は飛ばさない（warm で待機の絵に切り替えてから、もう一度合わせる）。
  // until 秒より後に始まる区間はまだ読み始めない（同時に読み込む本数を増やさない）。
  function preseek(video,plan,after,until=Infinity){
+   const now=performance.now()/1000,held=video.awake??=new Set();
    let count=0;
    for(const {clip,slot,offset} of videoPreseeks(plan,after,until)){
      const element=clipElement(video,clip,slot);
-     openClip(element,video.graph.clips[clip]);
-     if(element!==video.active&&!element.seeking&&Math.abs(element.currentTime-offset)>1e-3){element.currentTime=offset;count++;}
+     if(openClip(element,video.graph.clips[clip]))wokenAt.set(element,now);
+     const asleep=!held.has(element)&&now-(wokenAt.get(element)??-Infinity)>=VIDEO_WAKE;
+     if(element!==video.active&&!element.seeking&&(asleep||Math.abs(element.currentTime-offset)>1e-3)){element.currentTime=offset;wokenAt.set(element,now);count++;}
+     keepAwake(video,element);
    }
    if(count)mark(1,count);
  }
@@ -366,13 +381,14 @@ function frameState(item,position,now){
      const left=seekTimes.get(video.active);
      if(left)left.start=null;
      const previous=video.active;
-     previous?.pause();video.active=element;
+     previous?.pause();video.active=element;video.awake?.delete(element);
      releaseStale(video,previous);
      openClip(element,clip);
      if(Math.abs(element.currentTime-state.time)>VIDEO_SEEK||videoSkipsIn(clip,element.currentTime,state.time))element.currentTime=state.time;
    }
    // 予定が進んだら、この先で使う再生器を、使う少し前から読み始める（長い発話でも同時に読む本数を増やさない）。
    loadAhead(video,state.plan,state.at);
+   if(!state.plan)letSleep(video);
    if(state.hold){
      if(!element.paused)element.pause();
      if(!element.seeking&&Math.abs(element.currentTime-state.time)>.03)element.currentTime=state.time;

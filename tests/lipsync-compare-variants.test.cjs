@@ -95,7 +95,7 @@ test('Fは文の母音をたどり唇を閉じる。読みがないとEを使う
 
 test('Fのモーラ列を本番の動画再生に渡しても静止画には影響しない',()=>{
  const scope={window:{},AITuberAvatarCore:core,performance:{now:()=>0},document:{createElement:()=>({
-  readyState:0,currentTime:0,paused:true,addEventListener(){},load(){},pause(){},removeAttribute(){}
+  readyState:0,currentTime:0,paused:true,addEventListener(){},load(){},pause(){},play(){return Promise.resolve();},removeAttribute(){}
  })}};
  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../web/avatar-player.js'),'utf8'),scope);
  const player=scope.window.AITuberAvatarPlayer;

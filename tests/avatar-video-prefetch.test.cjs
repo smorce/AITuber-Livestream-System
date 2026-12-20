@@ -176,6 +176,43 @@ test('同じ再生器の読み込みは一度だけ始める（追い出され�
   assert.ok(h.srcs.length<=players+names.length,`読み込みを始めた本数 ${h.srcs.length} > ${players+names.length}`);
 });
 
+// Chrome は使っていない動画を休ませ、デコーダーを手放す。休んだまま切り替えると、その瞬間に作り直しが入り、描画が止まることがある。
+// 同じ位置への seek でも起きるので、もう使う位置にある動画にも、しばらく触っていなければ seek を出す。
+test('しばらく使っていない動画は、使う位置にあっても切り替えの前に seek で起こす',async()=>{
+  const h=harness(),character=await h.player.load(manifestUrl);
+  const prepare=()=>{const speech=h.player.speech(character,CUES,audio(40));h.player.warm(character,null,speech);return speech;};
+  const {plan}=prepare();
+  const first=plan.find(s=>!s.hold&&s.clip!==character.video.rest),element=character.video.graph.clips[first.clip].elements[first.slot??0];
+  assert.ok(first.start<=VIDEO_LOAD_AHEAD,'準備で頭出しする区間ではない');
+  let seeks=0,time=element.currentTime;
+  Object.defineProperty(element,'currentTime',{get:()=>time,set(value){time=value;seeks++;}});
+  h.now=1000;prepare();
+  assert.equal(seeks,0,'起きたばかりの動画に seek を出し直している');
+  h.now=60000;prepare();
+  assert.equal(seeks,1,'休んでいる動画を起こしていない（または何度も起こしている）');
+  assert.equal(time,first.offset??time);
+});
+
+// 起こしただけ・読み込んだだけの動画は、待機中の動画が多いと切り替えの前にまた休まされる。速度 0 の再生状態なら休まされない。
+test('近く使う動画は、切り替えまで速度 0 の再生状態で起こしておき、使わなくなったら止める',async()=>{
+  const h=harness(),character=await h.player.load(manifestUrl),{video}=character;
+  const speech=h.player.speech(character,CUES,audio(40));h.player.warm(character,null,speech);
+  const item={character,speech},elementOf=s=>video.graph.clips[s.clip].elements[s.slot??0];
+  const held=()=>h.videos.filter(e=>!e.paused&&e!==video.active);
+  const first=speech.plan.find(s=>!s.hold),element=elementOf(first);
+  const early=new Set(speech.plan.filter(s=>!s.hold&&s.start<=VIDEO_LOAD_AHEAD).map(elementOf));
+  assert.ok(held().length>0,'起こしたまま待っている動画がない');
+  assert.ok(held().every(e=>early.has(e)&&e.playbackRate===0),'近く使わない動画か、進んでいる動画がある');
+  // 切り替えたら、そのまま予定の速さで流れる。
+  h.now=1000;h.player.render(character,h.player.frameState(item,-speech.lead,1));
+  assert.equal(video.active,element);
+  assert.equal(element.paused,false);
+  assert.ok(element.playbackRate>0,'切り替えても速度 0 のまま');
+  // 発話が終わって（または中止で）待機の絵に戻ったら、待たせていた動画は止める。
+  h.player.render(character,h.player.frameState({character,speech:null},-Infinity,2));
+  assert.deepEqual(held().map(e=>e.id),[],'使わなくなった動画を起こしたままにしている');
+});
+
 test('videoPreseeks は until より後に始まる区間を含めない（指定しなければ従来どおり全部）',()=>{
   const plan=[
     {clip:0,slot:0,start:0,end:1,offset:0},
