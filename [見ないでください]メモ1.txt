@@ -5,6 +5,8 @@ codex -m gpt-6.3-astra -c model_reasoning_effort=medium --yolo
 # Luna
 codex -m gpt-6-luna -c model_reasoning_effort=xhigh --yolo
 
+# sol
+codex -m gpt-6.2-sol -c model_reasoning_effort=medium --yolo
 
 # 直前から再開
 
@@ -20,6 +22,13 @@ codex resume --last -m gpt-6.3-astra -c model_reasoning_effort=medium --yolo
 [長い場合はいくつかのポーズを組み合わせて]
 東京の魅力について饒舌に語ってください。
 
+
+本物の流れで再現して：
+エラーとワーニングが出ているので、調べて修正してください。Codex とも相談して進めてください。Codex のコマンドは「codex -m gpt-6.2-sol -c model_reasoning_effort=medium --yolo」
+
+
+
+体の映像が止まりました」の警告がまた出たら教えてください。記録は自動で残るので、次は途中で止まる型を調べます。
 
 
 ```
